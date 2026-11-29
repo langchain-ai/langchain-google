@@ -7,7 +7,7 @@ import logging
 import os
 import warnings
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, cast
 from unittest.mock import ANY, AsyncMock, Mock, patch
@@ -47,6 +47,7 @@ from langchain_core.exceptions import (
     ModelNotFoundError,
     ModelPermissionDeniedError,
     ModelRateLimitError,
+    OutputParserException,
 )
 from langchain_core.load import dumps, loads
 from langchain_core.messages import (
@@ -59,11 +60,13 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.messages import content as types
+from langchain_core.messages.ai import UsageMetadata, add_usage
 from langchain_core.messages.block_translators.google_genai import (
     _convert_to_v1_from_genai,
 )
 from langchain_core.messages.tool import tool_call as create_tool_call
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
 from pydantic import BaseModel, Field, SecretStr
 from pydantic_core._pydantic_core import ValidationError
 
@@ -85,7 +88,9 @@ from langchain_google_genai.chat_models import (
     _ClientCleanup,
     _convert_to_parts,
     _convert_tool_message_to_parts,
+    _finish_reason_fields,
     _get_ai_message_tool_messages_parts,
+    _get_default_model_profile,
     _handle_client_error,
     _handle_server_error,
     _is_gemini_3_or_later,
@@ -331,6 +336,92 @@ def test_profile() -> None:
     assert model.profile == {}
 
 
+def test_carbon_profile() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-carbon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    assert llm.profile is not None
+    expected = {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "pdf_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "temperature": False,
+        "image_url_inputs": True,
+        "image_tool_message": True,
+        "tool_choice": True,
+    }
+    assert {key: llm.profile.get(key) for key in expected} == expected
+
+
+@pytest.mark.parametrize("reasoning_effort", ["low", "medium", "high"])
+def test_carbon_request(reasoning_effort: Literal["low", "medium", "high"]) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-carbon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        reasoning_effort=reasoning_effort,
+    )
+    request = llm._prepare_request([HumanMessage(content="Solve this problem")])
+    config = request["config"]
+    assert request["model"] == "gemini-4-carbon"
+    assert config.temperature is None
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_level == reasoning_effort.upper()
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    [
+        "gemini-2.0-flash",
+        "gemini-2.5-pro",
+        "gemini-3.5-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "models/gemini-4-carbon",
+        "projects/test/locations/global/publishers/google/models/gemini-4-carbon",
+        "us.gemini-4-carbon",
+    ],
+)
+def test_code_execution_supported_models(model_name: str) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model_name,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    with patch(
+        "langchain_core.language_models.chat_models.BaseChatModel.invoke",
+        return_value=AIMessage(content="2"),
+    ) as invoke:
+        llm.invoke("Calculate 1 + 1", code_execution=True)
+
+    tools = invoke.call_args.kwargs["tools"]
+    assert len(tools) == 1
+    assert tools[0].code_execution is not None
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["gemma-3-27b-it", "gemini-20-flash", "custom-gemini-4-carbon", "gemini-5-pro"],
+)
+def test_code_execution_unsupported_models(model_name: str) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model_name,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    with pytest.raises(ValueError, match="Code execution is only supported on Gemini"):
+        llm.invoke("Calculate 1 + 1", code_execution=True)
+
+
 def test_parse_history() -> None:
     convert_system_message_to_human = False
     system_input = "You're supposed to answer math questions."
@@ -485,7 +576,16 @@ def test_parse_history() -> None:
         assert system_instruction == Content(parts=[Part(text=system_input)])
 
 
-@pytest.mark.parametrize("model", ["gemini-3.5-flash-lite", "gemini-3.6-flash"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    ],
+)
 def test_fixed_sampling_models_reject_model_prefill(model: str) -> None:
     llm = ChatGoogleGenerativeAI(
         model=model,
@@ -806,8 +906,21 @@ def test_base_url_passed_to_client() -> None:
         assert "langchain-google-genai" in call_http_options.headers["user-agent"]
 
 
-def test_api_version_defaults_to_none() -> None:
-    """`api_version` is unset by default, deferring to the SDK's default."""
+def test_api_version_defaults_to_v1beta(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Gemini Developer API defaults to `v1beta`, not the SDK's `v1`."""
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
+    with patch("langchain_google_genai.chat_models.Client") as mock_client:
+        ChatGoogleGenerativeAI(
+            model=MODEL_NAME,
+            google_api_key=SecretStr(FAKE_API_KEY),
+        )
+        call_http_options = mock_client.call_args_list[0].kwargs["http_options"]
+        assert call_http_options.api_version == "v1beta"
+
+
+def test_api_version_env_var_defers_to_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`GOOGLE_GENAI_API_VERSION` is left for the SDK to apply."""
+    monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", "v1")
     with patch("langchain_google_genai.chat_models.Client") as mock_client:
         ChatGoogleGenerativeAI(
             model=MODEL_NAME,
@@ -847,6 +960,18 @@ def test_api_version_forwarded_to_http_options_vertex() -> None:
         call_http_options = mock_client.call_args_list[0].kwargs["http_options"]
         assert call_http_options.api_version == "v1"
         assert call_http_options.base_url == "https://gateway.example.com/api/gemini"
+
+
+def test_api_version_vertex_defers_to_sdk() -> None:
+    """Vertex AI keeps the SDK's default API version."""
+    with patch("langchain_google_genai.chat_models.Client") as mock_client:
+        ChatGoogleGenerativeAI(
+            model=MODEL_NAME,
+            vertexai=True,
+            project="test-project",
+        )
+        call_http_options = mock_client.call_args_list[0].kwargs["http_options"]
+        assert call_http_options.api_version is None
 
 
 def test_async_client_property() -> None:
@@ -1534,13 +1659,19 @@ def test_temperature_range_model_validation() -> None:
 def test_temperature_default_by_model_version() -> None:
     """Test that legacy models get 0.7 temperature by default.
 
-    Also ensures Gemini 3 models get None.
+    Also ensures Gemini 3 and later models get None.
     """
     llm_gemini_3 = ChatGoogleGenerativeAI(
         model="gemini-3.5-flash",
         google_api_key=SecretStr(FAKE_API_KEY),
     )
     assert llm_gemini_3.temperature is None
+
+    llm_gemini_4 = ChatGoogleGenerativeAI(
+        model="gemini-4-pro",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    assert llm_gemini_4.temperature is None
 
     llm_gemini_2_5 = ChatGoogleGenerativeAI(
         model="gemini-2.5-flash",
@@ -5254,6 +5385,28 @@ def test_convert_to_parts_non_dict_mapping() -> None:
         _convert_to_parts(content)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_convert_to_parts_drops_bedrock_cache_point(wrapped: bool) -> None:
+    block: dict[str, Any] = {"cachePoint": {"type": "default"}}
+    if wrapped:
+        block = {"type": "non_standard", "value": block}
+    with patch("langchain_google_genai.chat_models.logger.warning") as mock_warning:
+        parts = _convert_to_parts([{"type": "text", "text": "Hello"}, block])
+    assert [part.text for part in parts] == ["Hello"]
+    if wrapped:
+        mock_warning.assert_called_once()
+        assert "cannot be represented as a Gemini part" in mock_warning.call_args[0][0]
+    else:
+        mock_warning.assert_not_called()
+
+
+def test_convert_to_parts_preserves_cache_point_with_other_keys() -> None:
+    block = {"cachePoint": {"type": "default"}, "other": "value"}
+    with patch("langchain_google_genai.chat_models.logger.warning"):
+        parts = _convert_to_parts([block])
+    assert [part.text for part in parts] == [str(block)]
+
+
 def test_convert_to_parts_unrecognized_format_warning() -> None:
     """Test `_convert_to_parts` with unrecognized format triggers warning."""
     content = [{"some_key": "some_value"}]  # Not a recognized format
@@ -5289,6 +5442,33 @@ def test_convert_tool_message_to_parts_json_content() -> None:
     assert result[0].function_response.response == {
         "result": "success",
         "data": [1, 2, 3],
+    }
+
+
+def test_convert_tool_message_to_parts_json_ref_content_kept_as_text() -> None:
+    """Gemini rejects `$ref` keys in a function response, so JSON with one stays
+    text."""
+    schema = {
+        "$defs": {"Kind": {"enum": ["a", "b"], "type": "string"}},
+        "properties": {"kind": {"$ref": "#/$defs/Kind"}},
+    }
+    string_message = ToolMessage(
+        name="test_tool", content=json.dumps([schema]), tool_call_id="123"
+    )
+    list_message = ToolMessage(
+        name="test_tool", content=[{"type": "schema", **schema}], tool_call_id="456"
+    )
+
+    string_result = _convert_tool_message_to_parts(string_message)
+    list_result = _convert_tool_message_to_parts(list_message)
+
+    assert string_result[0].function_response is not None
+    assert string_result[0].function_response.response == {
+        "output": json.dumps([schema])
+    }
+    assert list_result[0].function_response is not None
+    assert list_result[0].function_response.response == {
+        "output": json.dumps([{"type": "schema", **schema}])
     }
 
 
@@ -6041,6 +6221,9 @@ def test_thinking_budget_and_include_thoughts_with_structured_output() -> None:
         ("models/gemini-3.6-flash", True),
         ("publishers/google/models/gemini-3.5-flash-lite-001", True),
         ("GEMINI-3.6-FLASH", True),
+        ("gemini-4-carbon", True),
+        ("gemini-4-hydrogen", True),
+        ("gemini-4-neon", True),
         ("gemini-3.5-flash", False),
         ("gemini-3.1-flash-lite", False),
         ("gemini-3.6-flash-preview", False),
@@ -6055,6 +6238,9 @@ def test_uses_fixed_sampling_and_disallows_prefill(
 
 def test_is_new_gemini_model() -> None:
     assert _is_gemini_3_or_later("gemini-3.0-pro") is True
+    assert _is_gemini_3_or_later("gemini-4-pro") is True
+    assert _is_gemini_3_or_later("models/gemini-4.1-flash-preview") is True
+    assert _is_gemini_3_or_later("GEMINI-10-PRO") is True
     assert _is_gemini_3_or_later("gemini-2.5-pro") is False
     assert _is_gemini_3_or_later("gemini-2.5-flash") is False
     assert _is_gemini_3_or_later("gemini-1.5-pro") is False
@@ -6442,6 +6628,178 @@ def test_reasoning_effort_constructor_kwarg_does_not_warn() -> None:
 _ALL_REASONING_EFFORT_LEVELS = ["minimal", "low", "medium", "high"]
 
 
+def test_hydrogen_profile() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-hydrogen",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    assert llm.profile is not None
+    expected = {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "pdf_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "temperature": False,
+        "image_url_inputs": True,
+        "image_tool_message": True,
+        "tool_choice": True,
+    }
+    assert {key: llm.profile.get(key) for key in expected} == expected
+
+
+@pytest.mark.parametrize("reasoning_effort", ["low", "medium", "high", "xhigh"])
+def test_hydrogen_request(
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"],
+) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-hydrogen",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        reasoning_effort=reasoning_effort,
+    )
+    request = llm._prepare_request([HumanMessage(content="Solve this problem")])
+    config = request["config"]
+    assert request["model"] == "gemini-4-hydrogen"
+    assert config.temperature is None
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_level == reasoning_effort.upper()
+
+
+def test_neon_profile() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-neon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    assert llm.profile is not None
+    expected = {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "pdf_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "temperature": False,
+        "image_url_inputs": True,
+        "image_tool_message": True,
+        "tool_choice": True,
+    }
+    assert {key: llm.profile.get(key) for key in expected} == expected
+
+
+@pytest.mark.parametrize("reasoning_effort", ["low", "medium", "high", "xhigh"])
+def test_neon_request(
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"],
+) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-neon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        reasoning_effort=reasoning_effort,
+    )
+    request = llm._prepare_request([HumanMessage(content="Solve this problem")])
+    config = request["config"]
+    assert request["model"] == "gemini-4-neon"
+    assert config.temperature is None
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_level == reasoning_effort.upper()
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["gemini-4-carbon", "gemini-3.5-flash", "models/gemini-4-carbon", "gemini-x"],
+)
+def test_xhigh_thinking_level_falls_back_to_high(model_name: str) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model_name,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_level="xhigh",
+    )
+    with pytest.warns(UserWarning, match="using 'high' instead"):
+        request = llm._prepare_request([HumanMessage(content="test")])
+    assert request["config"].thinking_config is not None
+    assert request["config"].thinking_config.thinking_level == ThinkingLevel.HIGH
+
+
+@pytest.mark.parametrize("level", ["XHIGH", "xHigh", ThinkingLevel.XHIGH])
+def test_xhigh_thinking_level_fallback_is_case_insensitive(level: Any) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-carbon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    with pytest.warns(UserWarning, match="using 'high' instead"):
+        request = llm._prepare_request(
+            [HumanMessage(content="test")], thinking_level=level
+        )
+    assert request["config"].thinking_config is not None
+    assert request["config"].thinking_config.thinking_level == ThinkingLevel.HIGH
+
+
+def test_xhigh_thinking_level_supported_model_does_not_warn() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-hydrogen",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_level="xhigh",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request([HumanMessage(content="test")])
+    assert request["config"].thinking_config is not None
+    assert request["config"].thinking_config.thinking_level == ThinkingLevel.XHIGH
+
+
+def test_xhigh_thinking_level_call_time_kwarg() -> None:
+    hydrogen = ChatGoogleGenerativeAI(
+        model="gemini-4-hydrogen",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    carbon = ChatGoogleGenerativeAI(
+        model="gemini-4-carbon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    messages: list[BaseMessage] = [HumanMessage(content="test")]
+
+    hydrogen_config = hydrogen._prepare_request(messages, reasoning_effort="xhigh")[
+        "config"
+    ]
+    with pytest.warns(UserWarning, match="using 'high' instead"):
+        carbon_config = carbon._prepare_request(messages, reasoning_effort="xhigh")[
+            "config"
+        ]
+
+    assert hydrogen_config.thinking_config is not None
+    assert hydrogen_config.thinking_config.thinking_level == ThinkingLevel.XHIGH
+    assert carbon_config.thinking_config is not None
+    assert carbon_config.thinking_config.thinking_level == ThinkingLevel.HIGH
+
+
+def test_xhigh_thinking_level_uses_profile_override() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-x",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_level="xhigh",
+        profile={"reasoning_effort_levels": ["low", "high", "xhigh"]},
+    )
+    request = llm._prepare_request([HumanMessage(content="test")])
+    assert request["config"].thinking_config is not None
+    assert request["config"].thinking_config.thinking_level == ThinkingLevel.XHIGH
+
+
 @pytest.mark.parametrize(
     ("model_name", "expected_levels", "expected_default"),
     [
@@ -6464,6 +6822,9 @@ _ALL_REASONING_EFFORT_LEVELS = ["minimal", "low", "medium", "high"]
         ("gemini-3.5-flash", _ALL_REASONING_EFFORT_LEVELS, "medium"),
         ("gemini-3.5-flash-lite", _ALL_REASONING_EFFORT_LEVELS, "minimal"),
         ("gemini-3.6-flash", _ALL_REASONING_EFFORT_LEVELS, "medium"),
+        ("gemini-4-carbon", ["low", "medium", "high"], "medium"),
+        ("gemini-4-hydrogen", ["low", "medium", "high", "xhigh"], "high"),
+        ("gemini-4-neon", ["low", "medium", "high", "xhigh"], "high"),
         ("gemini-2.5-pro", None, None),
     ],
 )
@@ -6562,7 +6923,16 @@ def test_generation_config_constructor_defaults_are_preserved() -> None:
     assert config.frequency_penalty is None
 
 
-@pytest.mark.parametrize("model", ["gemini-3.5-flash-lite", "gemini-3.6-flash"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    ],
+)
 @pytest.mark.parametrize(
     ("constructor_kwargs", "request_kwargs"),
     [
@@ -8614,6 +8984,85 @@ def test_tool_use_prompt_tokens_counted_as_input() -> None:
     assert usage["input_tokens"] + usage["output_tokens"] == usage["total_tokens"]
 
 
+def test_grounded_cache_read_within_prompt_kept() -> None:
+    """A cached count within the prompt is kept on grounded calls."""
+    response = GenerateContentResponse(
+        candidates=[Candidate(content=Content(role="model", parts=[Part(text="ok")]))],
+        usage_metadata=GenerateContentResponseUsageMetadata(
+            prompt_token_count=58_700,
+            tool_use_prompt_token_count=40_000,
+            cached_content_token_count=50_000,
+            candidates_token_count=3_800,
+            total_token_count=102_500,
+        ),
+    )
+
+    message = _response_to_result(response).generations[0].message
+    assert isinstance(message, AIMessage)
+    usage = message.usage_metadata
+
+    assert usage is not None
+    assert usage["input_tokens"] == 98_700
+    assert usage["input_token_details"]["cache_read"] == 50_000
+    assert usage["input_tokens"] + usage["output_tokens"] == usage["total_tokens"]
+
+
+def test_cache_read_above_prompt_dropped() -> None:
+    """A cached count above the prompt is dropped rather than clamped."""
+    response = GenerateContentResponse(
+        candidates=[Candidate(content=Content(role="model", parts=[Part(text="ok")]))],
+        usage_metadata=GenerateContentResponseUsageMetadata(
+            prompt_token_count=58_700,
+            tool_use_prompt_token_count=40_000,
+            cached_content_token_count=90_000,
+            candidates_token_count=3_800,
+            total_token_count=102_500,
+        ),
+    )
+
+    message = _response_to_result(response).generations[0].message
+    assert isinstance(message, AIMessage)
+    usage = message.usage_metadata
+
+    assert usage is not None
+    assert usage["input_tokens"] == 98_700
+    assert usage["input_token_details"]["cache_read"] == 0
+
+
+def test_stream_cache_read_above_prompt_dropped() -> None:
+    """Summed streaming chunks don't carry a cached count above the prompt."""
+    chunks = [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(content=Content(role="model", parts=[Part(text=text)]))
+            ],
+            usage_metadata=GenerateContentResponseUsageMetadata(
+                prompt_token_count=58_700,
+                cached_content_token_count=cached,
+                candidates_token_count=out,
+                total_token_count=58_700 + out,
+            ),
+        )
+        for text, cached, out in [
+            ("a", 1_000_000, 10),
+            ("b", 2_900_000, 20),
+        ]
+    ]
+
+    prev: UsageMetadata | None = None
+    for chunk in chunks:
+        msg = _response_to_result(chunk, stream=True, prev_usage=prev)
+        message = msg.generations[0].message
+        assert isinstance(message, AIMessage)
+        usage = message.usage_metadata
+        assert usage is not None
+        prev = usage if prev is None else add_usage(prev, usage)
+
+    assert prev is not None
+    assert prev["input_tokens"] == 58_700
+    assert prev["input_token_details"]["cache_read"] == 0
+
+
 def _video_media_block(**overrides: Any) -> dict[str, Any]:
     """Build a `media` content block referencing an uploaded video."""
     block: dict[str, Any] = {
@@ -8891,3 +9340,441 @@ def test_media_processing_blocks_dropped_from_v1_content() -> None:
     model_turn = contents[1]
     assert model_turn.parts is not None
     assert [part.text for part in model_turn.parts] == ["VX9"]
+
+
+def test_normalize_regional_and_resource_model_names() -> None:
+    """Verify regional and resource-path prefixes normalize properly."""
+    msg = HumanMessage(content="Hello")
+
+    regional_pro = ChatGoogleGenerativeAI(
+        model="publishers/google/models/au.gemini-3.1-pro-preview",
+        api_key=SecretStr(FAKE_API_KEY),
+    )
+    assert regional_pro.temperature is None
+    assert regional_pro.profile
+    assert regional_pro.profile == _get_default_model_profile("gemini-3.1-pro-preview")
+
+    regional_fixed = ChatGoogleGenerativeAI(
+        model="au.gemini-3.5-flash-lite",
+        temperature=0.3,
+        api_key=SecretStr(FAKE_API_KEY),
+    )
+    with pytest.warns(UserWarning, match="will be ignored"):
+        req = regional_fixed._prepare_request([msg])
+    assert "temperature" not in req["config"].model_dump(exclude_unset=True)
+
+
+def test_stream_empty_candidates_preserves_usage_metadata() -> None:
+    """Streaming chunk with empty candidates still attaches usage_metadata."""
+    response = GenerateContentResponse(
+        candidates=[],
+        usage_metadata=GenerateContentResponseUsageMetadata(
+            prompt_token_count=10,
+            candidates_token_count=5,
+            total_token_count=15,
+        ),
+    )
+    result = _response_to_result(response, stream=True)
+    chunk_msg = result.generations[0].message
+    assert isinstance(chunk_msg, AIMessageChunk)
+    assert chunk_msg.usage_metadata is not None
+    assert chunk_msg.usage_metadata["input_tokens"] == 10
+    assert chunk_msg.usage_metadata["output_tokens"] == 5
+    assert chunk_msg.usage_metadata["total_tokens"] == 15
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "expected"),
+    [
+        (FinishReason.STOP, "stop"),
+        (FinishReason.MAX_TOKENS, "length"),
+        (FinishReason.SAFETY, "refusal"),
+        (FinishReason.PROHIBITED_CONTENT, "refusal"),
+        (FinishReason.BLOCKLIST, "refusal"),
+        (FinishReason.RECITATION, "content_filter"),
+        (FinishReason.SPII, "content_filter"),
+        (FinishReason.LANGUAGE, "content_filter"),
+        (FinishReason.IMAGE_SAFETY, "content_filter"),
+        (FinishReason.IMAGE_PROHIBITED_CONTENT, "content_filter"),
+        (FinishReason.IMAGE_RECITATION, "content_filter"),
+        (FinishReason.MALFORMED_FUNCTION_CALL, "error"),
+        (FinishReason.OTHER, "other"),
+        (FinishReason.FINISH_REASON_UNSPECIFIED, "other"),
+    ],
+)
+def test_normalized_finish_reason(finish_reason: FinishReason, expected: str) -> None:
+    response = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(role="model", parts=[Part(text="ok")]),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+    info = _response_to_result(response).generations[0].generation_info
+
+    assert info is not None
+    assert info["finish_reason"] == finish_reason.name
+    assert info["normalized_finish_reason"] == expected
+    assert "finish_state" not in info
+
+
+def test_normalized_finish_reason_lowercase_raw_value() -> None:
+    assert _finish_reason_fields("max_tokens", has_tool_calls=False) == {
+        "normalized_finish_reason": "length"
+    }
+
+
+def test_normalized_finish_reason_unknown_value() -> None:
+    mock_candidate = Mock(spec=Candidate)
+    mock_candidate.finish_reason = 999
+    mock_candidate.safety_ratings = []
+    mock_candidate.content = Content(role="model", parts=[Part(text="ok")])
+    mock_response = Mock(spec=GenerateContentResponse)
+    mock_response.candidates = [mock_candidate]
+    mock_response.model_version = MODEL_NAME
+    mock_response.usage_metadata = None
+    mock_response.prompt_feedback = None
+
+    info = _response_to_result(mock_response).generations[0].generation_info
+
+    assert info is not None
+    assert info["finish_reason"] == "UNKNOWN_999"
+    assert info["normalized_finish_reason"] == "other"
+
+
+def test_normalized_finish_reason_absent() -> None:
+    response = GenerateContentResponse(
+        candidates=[Candidate(content=Content(role="model", parts=[Part(text="ok")]))]
+    )
+
+    info = _response_to_result(response).generations[0].generation_info
+
+    assert info is not None
+    assert "finish_reason" not in info
+    assert "normalized_finish_reason" not in info
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_normalized_finish_reason_tool_call(stream: bool) -> None:
+    response = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(
+                    role="model",
+                    parts=[
+                        Part(
+                            function_call=FunctionCall(
+                                name="get_weather", args={"city": "Paris"}
+                            )
+                        )
+                    ],
+                ),
+                finish_reason=FinishReason.STOP,
+            )
+        ]
+    )
+
+    info = _response_to_result(response, stream=stream).generations[0].generation_info
+
+    assert info is not None
+    assert info["finish_reason"] == "STOP"
+    assert info["normalized_finish_reason"] == "tool_call"
+
+
+def test_normalized_finish_reason_invoke() -> None:
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm.client is not None
+    response = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(role="model", parts=[Part(text="ok")]),
+                finish_reason=FinishReason.MAX_TOKENS,
+            )
+        ]
+    )
+
+    with patch.object(llm.client.models, "generate_content", return_value=response):
+        message = llm.invoke("hi")
+
+    assert message.response_metadata["finish_reason"] == "MAX_TOKENS"
+    assert message.response_metadata["normalized_finish_reason"] == "length"
+
+
+def test_normalized_finish_reason_stream() -> None:
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm.client is not None
+    responses = [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(content=Content(role="model", parts=[Part(text="Hel")]))
+            ]
+        ),
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(role="model", parts=[Part(text="lo")]),
+                    finish_reason=FinishReason.STOP,
+                )
+            ]
+        ),
+    ]
+
+    with patch.object(
+        llm.client.models, "generate_content_stream", return_value=iter(responses)
+    ):
+        chunks = list(llm.stream("hi"))
+
+    assert "normalized_finish_reason" not in chunks[0].response_metadata
+    assert chunks[1].response_metadata["normalized_finish_reason"] == "stop"
+    full = chunks[0]
+    for chunk in chunks[1:]:
+        full += chunk
+    assert full.response_metadata["finish_reason"] == "STOP"
+    assert full.response_metadata["normalized_finish_reason"] == "stop"
+
+
+def _split_tool_call_responses() -> list[GenerateContentResponse]:
+    return [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(
+                        role="model",
+                        parts=[
+                            Part(
+                                function_call=FunctionCall(
+                                    name="get_weather", args={"city": "Paris"}
+                                )
+                            )
+                        ],
+                    )
+                )
+            ]
+        ),
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(role="model", parts=[Part(text="")]),
+                    finish_reason=FinishReason.STOP,
+                )
+            ]
+        ),
+    ]
+
+
+def test_normalized_finish_reason_stream_split_tool_call() -> None:
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm.client is not None
+
+    with patch.object(
+        llm.client.models,
+        "generate_content_stream",
+        return_value=iter(_split_tool_call_responses()),
+    ):
+        chunks = list(llm.stream("hi"))
+
+    full = chunks[0]
+    for chunk in chunks[1:]:
+        full += chunk
+    assert isinstance(full, AIMessageChunk)
+    assert full.tool_calls
+    assert full.response_metadata["finish_reason"] == "STOP"
+    assert full.response_metadata["normalized_finish_reason"] == "tool_call"
+
+
+async def test_normalized_finish_reason_astream_split_tool_call() -> None:
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm.async_client is not None
+
+    async def _responses() -> AsyncIterator[GenerateContentResponse]:
+        for response in _split_tool_call_responses():
+            yield response
+
+    with patch.object(
+        llm.async_client.models,
+        "generate_content_stream",
+        AsyncMock(return_value=_responses()),
+    ):
+        chunks = [chunk async for chunk in llm.astream("hi")]
+
+    full = chunks[0]
+    for chunk in chunks[1:]:
+        full += chunk
+    assert full.response_metadata["normalized_finish_reason"] == "tool_call"
+
+
+# --- Issue #1618: cached_content must strip tools, tool_config, system_instruction ---
+
+
+@tool
+def _dummy_tool_for_cached_content_test(x: str) -> str:
+    """A dummy tool for testing cached_content stripping."""
+    return x
+
+
+def test_cached_content_strips_tools_tool_config_system_instruction() -> None:
+    """With cached_content set, config must omit tools, tool_config, system_instruction.
+
+    See: https://github.com/langchain-ai/langchain-google/issues/1618
+    """
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    messages: list[BaseMessage] = [
+        SystemMessage(content="You are a helpful assistant."),
+        HumanMessage(content="Hello"),
+    ]
+    with pytest.warns(UserWarning, match="tools, system_instruction"):
+        request = llm._prepare_request(
+            messages,
+            tools=cast("Sequence[Any]", [_dummy_tool_for_cached_content_test]),
+            cached_content="cachedContents/test-cache-123",
+        )
+    config = request["config"]
+
+    assert config.cached_content == "cachedContents/test-cache-123"
+    assert config.tools is None
+    assert config.tool_config is None
+    assert config.system_instruction is None
+
+
+def test_cached_content_not_set_preserves_tools_and_system_instruction() -> None:
+    """When cached_content is not set, tools and system_instruction remain in config."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    messages: list[BaseMessage] = [
+        SystemMessage(content="You are a helpful assistant."),
+        HumanMessage(content="Hello"),
+    ]
+    request = llm._prepare_request(
+        messages,
+        tools=cast("Sequence[Any]", [_dummy_tool_for_cached_content_test]),
+        cached_content=None,
+    )
+    config = request["config"]
+
+    assert config.cached_content is None
+    assert config.tools is not None
+    assert len(config.tools) >= 1
+    assert config.system_instruction is not None
+
+
+def test_cached_content_without_dropped_fields_does_not_warn() -> None:
+    """No warning when `cached_content` is set but nothing has to be dropped."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request(
+            [HumanMessage(content="Hello")],
+            cached_content="cachedContents/test-cache-123",
+        )
+
+    assert request["config"].cached_content == "cachedContents/test-cache-123"
+
+
+def test_cached_content_with_bound_tools_invoke() -> None:
+    """Model-level `cached_content` plus `bind_tools`, as `create_agent` uses it.
+
+    Agents always bind tools and usually send a system message, so the request
+    reaching the API must still omit them when a cache is configured.
+    """
+    chat, mock_generate_content = _mock_chat(
+        cached_content="cachedContents/test-cache-123"
+    )
+    bound = chat.bind_tools([_dummy_tool_for_cached_content_test])
+
+    with pytest.warns(UserWarning, match="cached_content"):
+        bound.invoke(
+            [
+                SystemMessage(content="You are a helpful assistant."),
+                HumanMessage(content="Hello"),
+            ]
+        )
+
+    config = mock_generate_content.call_args.kwargs["config"]
+    assert config.cached_content == "cachedContents/test-cache-123"
+    assert config.tools is None
+    assert config.tool_config is None
+    assert config.system_instruction is None
+
+
+class _CachedJoke(BaseModel):
+    """A joke."""
+
+    setup: str
+
+
+def test_cached_content_function_calling_raises_without_tool_call() -> None:
+    """Structured output raises, not returns `None`, when a cached call skips the tool.
+
+    The schema tool and forced `tool_choice` are not sent with `cached_content`,
+    so a text reply must surface as an error rather than a silent `None`.
+    """
+    chat, _ = _mock_chat(cached_content="cachedContents/test-cache-123")
+
+    with pytest.warns(UserWarning, match="function_calling") as record:
+        structured = chat.with_structured_output(_CachedJoke, method="function_calling")
+    assert record[0].filename == __file__
+
+    with (
+        pytest.warns(UserWarning, match="cached_content"),
+        pytest.raises(OutputParserException, match="cached_content"),
+    ):
+        structured.invoke("Tell me a joke")
+
+
+def test_cached_content_function_calling_parses_tool_call() -> None:
+    """A tool call from a cache that holds the schema tool still parses."""
+    chat, mock_generate_content = _mock_chat(
+        cached_content="cachedContents/test-cache-123"
+    )
+    mock_generate_content.return_value = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(
+                    parts=[
+                        Part(
+                            function_call=FunctionCall(
+                                name="_CachedJoke", args={"setup": "Why?"}
+                            )
+                        )
+                    ]
+                )
+            )
+        ],
+    )
+
+    with pytest.warns(UserWarning, match="cached_content"):
+        structured = chat.with_structured_output(_CachedJoke, method="function_calling")
+        result = structured.invoke("Tell me a joke")
+
+    assert result == _CachedJoke(setup="Why?")
+
+
+def test_cached_content_function_calling_include_raw_reports_parsing_error() -> None:
+    """With `include_raw=True`, a missing tool call lands in `parsing_error`.
+
+    The `include_raw` contract reports parsing failures without raising, so the
+    raw message must still be returned.
+    """
+    chat, _ = _mock_chat(cached_content="cachedContents/test-cache-123")
+
+    with pytest.warns(UserWarning, match="cached_content"):
+        structured = chat.with_structured_output(
+            _CachedJoke, method="function_calling", include_raw=True
+        )
+        result = structured.invoke("Tell me a joke")
+
+    assert isinstance(result, dict)
+    assert isinstance(result["raw"], AIMessage)
+    assert result["raw"].content == "test response"
+    assert result["parsed"] is None
+    assert isinstance(result["parsing_error"], OutputParserException)

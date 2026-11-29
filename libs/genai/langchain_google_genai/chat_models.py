@@ -24,6 +24,7 @@ from operator import itemgetter
 from typing import (
     Any,
     Literal,
+    Self,
     cast,
 )
 from urllib.parse import urlparse
@@ -73,6 +74,7 @@ from langchain_core.exceptions import (
     ModelNotFoundError,
     ModelPermissionDeniedError,
     ModelRateLimitError,
+    OutputParserException,
 )
 from langchain_core.language_models import (
     LangSmithParams,
@@ -96,14 +98,18 @@ from langchain_core.messages import content as types
 from langchain_core.messages.ai import UsageMetadata, add_usage, subtract_usage
 from langchain_core.messages.tool import invalid_tool_call, tool_call, tool_call_chunk
 from langchain_core.output_parsers import JsonOutputParser, PydanticOutputParser
-from langchain_core.output_parsers.base import OutputParserLike
 from langchain_core.output_parsers.openai_tools import (
     JsonOutputKeyToolsParser,
     PydanticToolsParser,
     parse_tool_calls,
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from langchain_core.runnables import Runnable, RunnableConfig, RunnablePassthrough
+from langchain_core.runnables import (
+    Runnable,
+    RunnableConfig,
+    RunnableLambda,
+    RunnablePassthrough,
+)
 from langchain_core.tools import BaseTool
 from langchain_core.utils import get_pydantic_field_names
 from langchain_core.utils.function_calling import (
@@ -122,12 +128,13 @@ from pydantic import (
     model_validator,
 )
 from pydantic.v1 import BaseModel as BaseModelV1
-from typing_extensions import Self, is_typeddict
+from typing_extensions import is_typeddict
 
 from langchain_google_genai._common import (
     GoogleGenerativeAIError,
     SafetySettingDict,
     _BaseGoogleGenerativeAI,
+    _default_api_version,
     get_user_agent,
 )
 from langchain_google_genai._compat import (
@@ -154,6 +161,42 @@ from langchain_google_genai.data._profiles import _PROFILES
 
 logger = logging.getLogger(__name__)
 
+
+def _warn_dropped_for_cached_content(
+    *,
+    tools: list | None,
+    tool_config: ToolConfig | None,
+    system_instruction: Content | None,
+) -> None:
+    """Warn when request fields are dropped because `cached_content` is set.
+
+    Gemini rejects these fields alongside `cached_content`, so they are left out
+    of the request. Warn so a cache that is missing them doesn't fail silently.
+
+    Args:
+        tools: Formatted tools that would have been sent.
+        tool_config: Formatted tool config that would have been sent.
+        system_instruction: System instruction that would have been sent.
+    """
+    dropped = [
+        name
+        for name, value in (
+            ("tools", tools),
+            ("tool_config", tool_config),
+            ("system_instruction", system_instruction),
+        )
+        if value
+    ]
+    if not dropped:
+        return
+    msg = (
+        f"`cached_content` is set, so {', '.join(dropped)} will not be sent with "
+        "the request. Gemini requires them to be stored in the cache instead; "
+        "make sure the cache was created with them."
+    )
+    warnings.warn(msg, UserWarning, stacklevel=2)
+
+
 _FunctionDeclarationType = FunctionDeclaration | dict[str, Any] | Callable[..., Any]
 
 _FUNCTION_CALL_THOUGHT_SIGNATURES_MAP_KEY = (
@@ -167,6 +210,24 @@ _GEMINI_NATIVE_NON_STANDARD_TYPES = frozenset(
         "code_execution_result",
     }
 )
+_REFUSAL_FINISH_REASONS = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"})
+"""Candidate finish reasons that core translates to a refusal content block."""
+
+_FINISH_REASONS: dict[str, str] = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    "SAFETY": "refusal",
+    "PROHIBITED_CONTENT": "refusal",
+    "BLOCKLIST": "refusal",
+    "RECITATION": "content_filter",
+    "SPII": "content_filter",
+    "LANGUAGE": "content_filter",
+    "IMAGE_SAFETY": "content_filter",
+    "IMAGE_PROHIBITED_CONTENT": "content_filter",
+    "IMAGE_RECITATION": "content_filter",
+    "MALFORMED_FUNCTION_CALL": "error",
+    "MALFORMED_RESPONSE": "error",
+}
 
 _MODEL_PROFILES = cast("ModelProfileRegistry", _PROFILES)
 
@@ -493,34 +554,48 @@ def _merge_http_options(base: HttpOptions | None, override: HttpOptions) -> Http
 # affected models are tracked by an explicit allowlist. Add future GA models here
 # as they ship.
 _FIXED_SAMPLING_AND_NO_PREFILL_MODELS = frozenset(
-    {"gemini-3.5-flash-lite", "gemini-3.6-flash"}
+    {
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+    }
 )
 _CUSTOM_SAMPLING_PARAMETERS = ("temperature", "top_k", "top_p")
 
 
+def _normalize_gemini_model_name(model_name: str | None) -> str:
+    """Normalize model names by stripping resource paths and regional prefixes."""
+    if not model_name:
+        return ""
+    normalized = model_name.lower().rsplit("/", 1)[-1]
+    return re.sub(r"^[a-z]{2,}\.(?=(?:gemini|gemma)-)", "", normalized)
+
+
 def _uses_fixed_sampling_and_disallows_prefill(model_name: str) -> bool:
     """Check whether a model uses fixed sampling and rejects model prefills."""
-    if not model_name:
+    normalized_model = _normalize_gemini_model_name(model_name)
+    if not normalized_model:
         return False
-    normalized_model = model_name.lower().rsplit("/", 1)[-1]
     normalized_model = re.sub(r"-\d{3}$", "", normalized_model)
     return normalized_model in _FIXED_SAMPLING_AND_NO_PREFILL_MODELS
 
 
+_GEMINI_MAJOR_VERSION = re.compile(r"gemini-(\d+)")
+
+
 def _is_gemini_3_or_later(model_name: str) -> bool:
     """Checks if the model is Gemini 3 or later."""
-    if not model_name:
+    normalized = _normalize_gemini_model_name(model_name)
+    if not normalized:
         return False
-    model_name = model_name.lower().replace("models/", "")
-    return "gemini-3" in model_name
+    return any(int(major) >= 3 for major in _GEMINI_MAJOR_VERSION.findall(normalized))
 
 
 def _is_gemini_25_model(model_name: str) -> bool:
     """Checks if the model is a Gemini 2.5 model."""
-    if not model_name:
-        return False
-    model_name = model_name.lower().replace("models/", "")
-    return "gemini-2.5" in model_name
+    return "gemini-2.5" in _normalize_gemini_model_name(model_name)
 
 
 _PROVIDER_RESOLVED_HOSTS = (
@@ -1026,6 +1101,9 @@ def _convert_to_parts(
                             "represented as a Gemini part (inner type: %s).",
                             value.get("type") if isinstance(value, Mapping) else None,
                         )
+                elif part["type"] == "refusal":
+                    # Gemini has no refusal input part.
+                    continue
                 else:
                     msg = f"Unrecognized message part type: {part['type']}."
                     raise ValueError(msg)
@@ -1034,6 +1112,8 @@ def _convert_to_parts(
                 and (v1beta_part := _v1beta_dict_to_part(part)) is not None
             ):
                 parts.append(v1beta_part)
+            elif part.keys() == {"cachePoint"}:
+                pass
             else:
                 # Yolo. The input message content doesn't have a `type` key
                 logger.warning(
@@ -1044,6 +1124,15 @@ def _convert_to_parts(
             msg = "Unknown error occurred while converting LC message content to parts."
             raise ChatGoogleGenerativeAIError(msg)
     return parts
+
+
+def _contains_json_ref(value: Any) -> bool:
+    """Return whether a parsed JSON value has a `$ref` key at any depth."""
+    if isinstance(value, Mapping):
+        return "$ref" in value or any(_contains_json_ref(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_json_ref(item) for item in value)
+    return False
 
 
 def _convert_tool_message_to_parts(
@@ -1076,6 +1165,15 @@ def _convert_tool_message_to_parts(
             response = json.loads(message.content)
         except json.JSONDecodeError:
             response = message.content  # leave as str representation
+    if _contains_json_ref(response):
+        # Gemini resolves `$ref` keys in a function response against the
+        # display names of its multimodal parts and rejects the request when
+        # none match, so tool output such as JSON schemas is sent as text.
+        response = (
+            message.content
+            if isinstance(message.content, str)
+            else json.dumps(response, default=str)
+        )
     part = Part(
         function_response=FunctionResponse(
             name=name,
@@ -2025,6 +2123,35 @@ def _parse_response_candidate(
     )
 
 
+def _finish_reason_fields(
+    finish_reason: str | None, *, has_tool_calls: bool
+) -> dict[str, str]:
+    """Map a Gemini `finish_reason` onto `normalized_finish_reason`."""
+    if not finish_reason:
+        return {}
+    normalized = _FINISH_REASONS.get(finish_reason.upper(), "other")
+    # Gemini reports `STOP` when it ends on function calls.
+    if normalized == "stop" and has_tool_calls:
+        normalized = "tool_call"
+    return {"normalized_finish_reason": normalized}
+
+
+def _mark_streamed_tool_call(gen: ChatGenerationChunk, saw_tool_call: bool) -> bool:
+    """Upgrade a final `stop` to `tool_call` when an earlier chunk had tool calls.
+
+    Gemini can send function calls and `STOP` in separate stream chunks.
+    """
+    message = gen.message
+    if isinstance(message, AIMessageChunk) and (
+        message.tool_call_chunks or message.tool_calls
+    ):
+        saw_tool_call = True
+    info = gen.generation_info
+    if saw_tool_call and info and info.get("normalized_finish_reason") == "stop":
+        info["normalized_finish_reason"] = "tool_call"
+    return saw_tool_call
+
+
 def _response_to_result(
     response: GenerateContentResponse,
     stream: bool = False,
@@ -2053,7 +2180,14 @@ def _response_to_result(
             response.usage_metadata.candidates_token_count or 0
         ) + thought_tokens
         total_tokens = response.usage_metadata.total_token_count or 0
+        # Cached tokens are a subset of `prompt_token_count`. With grounding (for
+        # example `google_search`), Gemini can report a cached count well above
+        # the prompt. That count can't be trusted, and clamping it would report a
+        # full cache hit, so drop it instead.
+        prompt_tokens = response.usage_metadata.prompt_token_count or 0
         cache_read_tokens = response.usage_metadata.cached_content_token_count or 0
+        if cache_read_tokens > prompt_tokens:
+            cache_read_tokens = 0
         if input_tokens + output_tokens + cache_read_tokens + total_tokens > 0:
             if thought_tokens > 0:
                 cumulative_usage = UsageMetadata(
@@ -2129,6 +2263,21 @@ def _response_to_result(
         if not hasattr(message, "response_metadata"):
             message.response_metadata = {}
 
+        generation_info.update(
+            _finish_reason_fields(
+                generation_info.get("finish_reason"),
+                has_tool_calls=bool(message.tool_calls or message.invalid_tool_calls),
+            )
+        )
+
+        if generation_info.get("finish_reason") in _REFUSAL_FINISH_REASONS:
+            # `v1` content is built from the message before `generation_info` is merged.
+            message.response_metadata["finish_reason"] = generation_info[
+                "finish_reason"
+            ]
+            if candidate.finish_message:
+                message.response_metadata["finish_message"] = candidate.finish_message
+
         try:
             if candidate.grounding_metadata:
                 grounding_metadata = candidate.grounding_metadata.model_dump()
@@ -2180,23 +2329,27 @@ def _response_to_result(
             "Gemini produced an empty response. Continuing with empty message\n"
             f"Feedback: {response.prompt_feedback}"
         )
+        response_metadata: dict[str, Any] = {"model_provider": "google_genai"}
+        if response.prompt_feedback:
+            response_metadata["prompt_feedback"] = response.prompt_feedback.model_dump()
         if stream:
-            response_metadata = (
-                {"prompt_feedback": response.prompt_feedback.model_dump()}
-                if response.prompt_feedback
-                else {}
-            )
             generations = [
                 ChatGenerationChunk(
                     message=AIMessageChunk(
                         content="",
                         response_metadata=response_metadata,
+                        usage_metadata=lc_usage,
                     ),
                     generation_info={},
                 )
             ]
         else:
-            generations = [ChatGeneration(message=AIMessage(""), generation_info={})]
+            generations = [
+                ChatGeneration(
+                    message=AIMessage("", response_metadata=response_metadata),
+                    generation_info={},
+                )
+            ]
     return ChatResult(generations=generations, llm_output=llm_output)
 
 
@@ -3230,9 +3383,11 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     for more details on supported JSON Schema features.
     """
 
-    reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = Field(
-        default=None,
-        alias="thinking_level",
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = (
+        Field(
+            default=None,
+            alias="thinking_level",
+        )
     )
     """Indicates the thinking level.
 
@@ -3241,6 +3396,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         * `'low'`: Minimizes latency and cost.
         * `'medium'`: Balances latency/cost with reasoning depth.
         * `'high'`: Maximizes reasoning depth.
+        * `'xhigh'`: Extra-high reasoning depth. Sent as-is only to models whose
+            profile lists `'xhigh'` in `reasoning_effort_levels`; other models fall
+            back to `'high'`.
 
     Check the model profile's `reasoning_effort_levels` and
     `reasoning_effort_default` fields for model-specific support. If those fields are
@@ -3286,6 +3444,15 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         Only used in explicit caching, where users can have control over caching (e.g.
         what content to cache) and enjoy guaranteed cost savings. Format:
         `cachedContents/{cachedContent}`.
+
+    !!! warning
+
+        When set, tools, tool config, and the system instruction are not sent
+        with the request, because Gemini requires them to be stored in the cache
+        instead. Create the cache with everything the request needs, and pass
+        only the messages that come after the cached content. Bind the same tools,
+        with the same names, as the cache holds, so that tool calls the model
+        makes can be routed to them.
     """
 
     def __init__(self, **kwargs: Any) -> None:
@@ -3319,9 +3486,16 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         return "chat-google-generative-ai"
 
     @property
-    def thinking_level(self) -> Literal["minimal", "low", "medium", "high"] | None:
+    def thinking_level(
+        self,
+    ) -> Literal["minimal", "low", "medium", "high", "xhigh"] | None:
         """Alias for `reasoning_effort` (Gemini's native name for this setting)."""
         return self.reasoning_effort
+
+    @property
+    def _supports_xhigh_thinking_level(self) -> bool:
+        levels = (self.profile or {}).get("reasoning_effort_levels") or []
+        return "xhigh" in levels
 
     @property
     def _supports_code_execution(self) -> bool:
@@ -3331,7 +3505,17 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         """
         # TODO: Refactor to use `capabilities` property when supported upstream
         # (or done via augmentation)
-        return "gemini-2" in self.model or "gemini-3" in self.model
+        model = _normalize_gemini_model_name(self.model)
+        return model.startswith(
+            (
+                "gemini-2-",
+                "gemini-2.",
+                "gemini-3-",
+                "gemini-3.",
+                "gemini-4-",
+                "gemini-4.",
+            )
+        )
 
     @classmethod
     def is_lc_serializable(cls) -> bool:
@@ -3440,7 +3624,10 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
 
         http_options = HttpOptions(
             base_url=cast("str", base_url),
-            api_version=self.api_version,
+            api_version=_default_api_version(
+                self.api_version,
+                vertexai=self._use_vertexai,  # type: ignore[attr-defined]
+            ),
             headers=headers,
             client_args=self.client_args,
             async_client_args=self.client_args,
@@ -3499,7 +3686,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     def _set_model_profile(self) -> Self:
         """Set model profile if not overridden."""
         if self.profile is None:
-            model_id = re.sub(r"-\d{3}$", "", self.model.replace("models/", ""))
+            model_id = re.sub(r"-\d{3}$", "", _normalize_gemini_model_name(self.model))
             self.profile = _get_default_model_profile(model_id)
         return self
 
@@ -3566,7 +3753,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         if code_execution is not None:
             if not self._supports_code_execution:
                 msg = (
-                    "Code execution is only supported on Gemini 2.0, and 2.5 models. "
+                    "Code execution is only supported on Gemini 2, 3, and 4 models. "
                     f"Current model: {self.model}"
                 )
                 raise ValueError(msg)
@@ -3686,6 +3873,20 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         thinking_level = kwargs.get(
             "thinking_level", kwargs.get("reasoning_effort", self.reasoning_effort)
         )
+        if (
+            isinstance(thinking_level, str)
+            and thinking_level.lower() == "xhigh"
+            and not self._supports_xhigh_thinking_level
+        ):
+            # Models without `xhigh` reject it, so fall back to the closest level.
+            warnings.warn(
+                f"Model '{self.model}' does not list 'xhigh' in its profile's "
+                "reasoning_effort_levels; using 'high' instead. Set a profile with "
+                "'xhigh' in reasoning_effort_levels to send it as-is.",
+                UserWarning,
+                stacklevel=2,
+            )
+            thinking_level = "high"
         thinking_budget = kwargs.get("thinking_budget", self.thinking_budget)
         include_thoughts = kwargs.get("include_thoughts", self.include_thoughts)
 
@@ -4081,6 +4282,18 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     ) -> GenerateContentConfig:
         """Build the final request configuration."""
 
+        # Gemini rejects requests that set `cached_content` alongside tools,
+        # tool config or a system instruction; those must live in the cache.
+        if cached_content:
+            _warn_dropped_for_cached_content(
+                tools=formatted_tools,
+                tool_config=formatted_tool_config,
+                system_instruction=system_instruction,
+            )
+            formatted_tools = None
+            formatted_tool_config = None
+            system_instruction = None
+
         # Pop any per-request `http_options` so it can be merged with the
         # internally-derived timeout/retry options below. Passing it through to
         # `GenerateContentConfig` directly would collide with the explicit
@@ -4270,6 +4483,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
 
         prev_usage_metadata: UsageMetadata | None = None  # Cumulative usage
         indexer = _StreamBlockIndexer()
+        saw_tool_call = False
         for chunk in _classified_stream(response, request):
             if chunk:
                 _chat_result = _response_to_result(
@@ -4280,6 +4494,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
 
             # Populate index if missing
             indexer.assign(message)
+            saw_tool_call = _mark_streamed_tool_call(gen, saw_tool_call)
 
             prev_usage_metadata = (
                 message.usage_metadata
@@ -4328,6 +4543,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             **request,
         )
 
+        saw_tool_call = False
         async for chunk in _aclassified_stream(stream, request):
             _chat_result = _response_to_result(
                 chunk, stream=True, prev_usage=prev_usage_metadata
@@ -4337,6 +4553,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
 
             # populate index if missing
             indexer.assign(message)
+            saw_tool_call = _mark_streamed_tool_call(gen, saw_tool_call)
 
             prev_usage_metadata = (
                 message.usage_metadata
@@ -4492,7 +4709,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             msg = f"Received unsupported arguments {kwargs}"
             raise ValueError(msg)
 
-        parser: OutputParserLike
+        parser: Runnable[AIMessage, Any]
         llm: Runnable[LanguageModelInput, AIMessage]
 
         # `json_mode` kept for backwards compatibility; shouldn't be used in new code
@@ -4556,6 +4773,10 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                 )
             except Exception:
                 llm = self.bind_tools([schema], tool_choice=tool_choice)
+            if self.cached_content:
+                # Check on the parser side so that, with `include_raw=True`, the
+                # error lands in `parsing_error` instead of losing the raw message.
+                parser = self._require_tool_call_with_cached_content() | parser
         if include_raw:
             parser_with_fallback = RunnablePassthrough.assign(
                 parsed=itemgetter("raw") | parser, parsing_error=lambda _: None
@@ -4565,6 +4786,37 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             )
             return {"raw": llm} | parser_with_fallback
         return llm | parser
+
+    def _require_tool_call_with_cached_content(
+        self,
+    ) -> Runnable[AIMessage, AIMessage]:
+        """Raise instead of parsing `None` when a cached request makes no tool call.
+
+        `cached_content` keeps the schema tool and forced `tool_choice` out of the
+        request, so the model can answer in text without calling the tool.
+
+        Returns:
+            A check to run before the parser that raises if the response has no
+            tool call.
+        """
+        admonition = (
+            "`cached_content` is set, so structured output via "
+            "`method='function_calling'` cannot send its tool or force the model "
+            "to call it. Create the cache with this tool and a `tool_config` that "
+            "forces it, or use `method='json_schema'`. This raises an "
+            "`OutputParserException` if the model does not call the tool."
+        )
+        warnings.warn(admonition, UserWarning, stacklevel=3)
+
+        def _raise_if_no_tool_calls(message: AIMessage) -> AIMessage:
+            refused = (
+                message.response_metadata.get("normalized_finish_reason") == "refusal"
+            )
+            if not message.tool_calls and not refused:
+                raise OutputParserException(admonition)
+            return message
+
+        return RunnableLambda(_raise_if_no_tool_calls)
 
     def bind_tools(
         self,
