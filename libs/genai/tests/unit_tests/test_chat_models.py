@@ -6370,6 +6370,70 @@ def test_thinking_budget_kept_for_other_models(model: str, budget: int) -> None:
     assert config.thinking_budget == budget
 
 
+def test_parse_chat_history_skips_rerouted_signature_on_vertex() -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model="gemini-2.5-flash", use_vertexai=True
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert not function_call_parts[0].thought_signature
+
+
+def test_parse_chat_history_keeps_gemini_3_signature_on_vertex() -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model="gemini-3.8-flash", use_vertexai=True
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert function_call_parts[0].thought_signature
+
+
+def test_thinking_budget_zero_kept_on_vertex() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        vertexai=True,
+        project="test-project",
+        thinking_budget=0,
+    )
+    config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget == 0
+
+
+def test_thinking_budget_zero_omitted_from_thinking_config_dict() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinking_budget": 0, "include_thoughts": False},
+    )
+    config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget is None
+    assert config.include_thoughts is False
+
+
+def test_thinking_budget_zero_with_call_time_thinking_level() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+    )
+    with pytest.warns(UserWarning):
+        config = llm._build_thinking_config(thinking_level="low")
+    assert config is not None
+    assert config.thinking_level == ThinkingLevel.LOW
+    assert config.thinking_budget is None
+
+
 def test_thinking_budget_zero_omitted_from_call_kwargs() -> None:
     llm = ChatGoogleGenerativeAI(
         model="gemini-2.5-flash", google_api_key=SecretStr(FAKE_API_KEY)
