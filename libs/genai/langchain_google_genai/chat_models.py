@@ -593,6 +593,18 @@ def _is_gemini_3_or_later(model_name: str) -> bool:
     return any(int(major) >= 3 for major in _GEMINI_MAJOR_VERSION.findall(normalized))
 
 
+def _is_known_pre_gemini_3(model_name: str) -> bool:
+    """Checks if the model name identifies a Gemini model older than Gemini 3.
+
+    Unlike `not _is_gemini_3_or_later(...)`, this is `False` for names that carry no
+    Gemini version (aliases such as `gemini-flash-latest`, tuned models), so callers
+    can keep their Gemini 3+ behavior when the version is unknown.
+    """
+    normalized = _normalize_gemini_model_name(model_name)
+    majors = _GEMINI_MAJOR_VERSION.findall(normalized)
+    return bool(majors) and all(int(major) < 3 for major in majors)
+
+
 def _is_gemini_25_model(model_name: str) -> bool:
     """Checks if the model is a Gemini 2.5 model."""
     return "gemini-2.5" in _normalize_gemini_model_name(model_name)
@@ -3405,7 +3417,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     !!! note "Replaces `thinking_budget`"
 
         `thinking_budget` is deprecated for Gemini 3+ models. If both parameters are
-        provided, this field takes precedence.
+        provided, this field takes precedence on Gemini 3+ models and
+        `thinking_budget` takes precedence on Gemini 2.x models, so one
+        configuration can serve both.
 
         If left unspecified, the model's default thinking level is used.
 
@@ -3429,8 +3443,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     !!! note "Precedence"
 
         If `thinking_config` is provided together with flat thinking arguments,
-        the flat arguments take precedence for matching fields. After merging,
-        `thinking_level` takes precedence over `thinking_budget` for Gemini 3+ models.
+        the flat arguments take precedence for matching fields. After merging, if
+        both remain, `thinking_level` takes precedence over `thinking_budget` for
+        Gemini 3+ models and `thinking_budget` takes precedence for Gemini 2.x models.
     """
 
     cached_content: str | None = None
@@ -3911,18 +3926,36 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         if include_thoughts is not None:
             config["include_thoughts"] = include_thoughts
 
-        # thinking_level takes precedence over thinking_budget for Gemini 3+ models
-        if "thinking_level" in config and "thinking_budget" in config:
-            warnings.warn(
-                "Both 'thinking_level' and 'thinking_budget' were set after merging "
-                "thinking configuration values. 'thinking_level' takes precedence "
-                "for Gemini 3+ models; 'thinking_budget' will be ignored.",
-                UserWarning,
-                stacklevel=2,
-            )
-            config.pop("thinking_budget")
+        self._drop_unused_thinking_param(config)
 
         return ThinkingConfig(**config)
+
+    def _drop_unused_thinking_param(self, config: dict[str, Any]) -> None:
+        """Keep only the thinking control the model generation uses.
+
+        Gemini 2.x models take `thinking_budget` and Gemini 3+ models take
+        `thinking_level`, so setting both lets one configuration serve either
+        generation. When both are present, drop the one `self.model` doesn't use.
+        Models whose Gemini version can't be read from the name keep
+        `thinking_level`.
+
+        Args:
+            config: Merged thinking configuration, modified in place.
+        """
+        if "thinking_level" not in config or "thinking_budget" not in config:
+            return
+        if _is_known_pre_gemini_3(self.model):
+            kept, dropped, generation = "thinking_budget", "thinking_level", "2.x"
+        else:
+            kept, dropped, generation = "thinking_level", "thinking_budget", "3+"
+        warnings.warn(
+            "Both 'thinking_level' and 'thinking_budget' were set after merging "
+            f"thinking configuration values. '{kept}' takes precedence "
+            f"for Gemini {generation} models; '{dropped}' will be ignored.",
+            UserWarning,
+            stacklevel=3,
+        )
+        config.pop(dropped)
 
     def _merge_generation_config(
         self, base_config: dict[str, Any], generation_config: dict[str, Any]
