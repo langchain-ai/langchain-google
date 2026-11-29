@@ -527,6 +527,9 @@ class _BaseGoogleGenerativeAI(BaseModel):
     Dynamic thinking (allowing the model to decide how many tokens to use) is
     enabled when set to `-1`.
 
+    If `thinking_level` is also set, this field is used on Gemini 2.x models and
+    `thinking_level` is used on Gemini 3+ models.
+
     More information, including per-model limits, can be found in the
     [Gemini API docs](https://ai.google.dev/gemini-api/docs/thinking#set-budget).
     """

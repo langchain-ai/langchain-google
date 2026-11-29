@@ -95,6 +95,7 @@ from langchain_google_genai.chat_models import (
     _handle_server_error,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
+    _is_known_pre_gemini_3,
     _merge_http_options,
     _parse_chat_history,
     _parse_response_candidate,
@@ -6411,6 +6412,123 @@ def test_thinking_level_takes_precedence_over_thinking_budget() -> None:
         assert config.thinking_config.thinking_level == ThinkingLevel.LOW
         # Pydantic models define all fields; check value is None rather than hasattr
         assert config.thinking_config.thinking_budget is None
+
+
+@pytest.mark.parametrize(
+    ("model_name", "expected"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.0-flash", True),
+        ("projects/p/locations/l/publishers/google/models/gemini-2.5-flash", True),
+        ("gemini-3.1-pro-preview", False),
+        ("gemini-3.5-flash", False),
+        ("gemini-flash-latest", False),
+        ("gemma-3-27b-it", False),
+        ("tunedModels/my-model", False),
+        ("", False),
+    ],
+)
+def test_is_known_pre_gemini_3(model_name: str, expected: bool) -> None:
+    """Test only names with a Gemini major version below 3 count as pre-Gemini 3."""
+    assert _is_known_pre_gemini_3(model_name) is expected
+
+
+@pytest.mark.parametrize(
+    "model_name",
+    ["gemini-2.5-flash", "gemini-2.5-pro", "models/gemini-2.0-flash"],
+)
+def test_thinking_budget_takes_precedence_on_gemini_2(model_name: str) -> None:
+    """Test `thinking_budget` wins over `thinking_level` on Gemini 2.x models.
+
+    Setting both lets one configuration serve Gemini 2.x and 3+ models, so the
+    budget must reach Gemini 2.x instead of being dropped for a level it ignores.
+    """
+    llm = ChatGoogleGenerativeAI(
+        model=model_name,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_level="low",
+        thinking_budget=1024,
+    )
+
+    with warnings.catch_warnings(record=True) as warning_list:
+        warnings.simplefilter("always")
+        request = llm._prepare_request([HumanMessage(content="test")])
+
+    assert len(warning_list) == 1
+    assert issubclass(warning_list[0].category, UserWarning)
+    message = str(warning_list[0].message)
+    assert "'thinking_budget' takes precedence for Gemini 2.x models" in message
+    assert "'thinking_level' will be ignored" in message
+    config = request["config"]
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_budget == 1024
+    assert config.thinking_config.thinking_level is None
+
+
+def test_thinking_budget_precedence_on_gemini_2_call_time_level() -> None:
+    """Test a call-time `thinking_level` doesn't drop the budget on Gemini 2.x."""
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=512,
+    )
+
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        request = llm._prepare_request(
+            [HumanMessage(content="test")], thinking_level="high"
+        )
+
+    config = request["config"]
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_budget == 512
+    assert config.thinking_config.thinking_level is None
+
+
+def test_thinking_budget_precedence_on_gemini_2_raw_thinking_config() -> None:
+    """Test a raw `thinking_config` with both keys keeps the budget on Gemini 2.x."""
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinkingLevel": "high", "thinkingBudget": 128},
+    )
+
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        request = llm._prepare_request([HumanMessage(content="test")])
+
+    config = request["config"]
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_budget == 128
+    assert config.thinking_config.thinking_level is None
+
+
+def test_thinking_level_precedence_kept_for_unversioned_model() -> None:
+    """Test models with no Gemini version in the name keep `thinking_level`.
+
+    Aliases such as `gemini-flash-latest` may point at a Gemini 3+ model, so the
+    previous behavior is kept rather than guessing Gemini 2.x.
+    """
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-flash-latest",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_level="low",
+        thinking_budget=1024,
+    )
+
+    with warnings.catch_warnings(record=True) as warning_list:
+        warnings.simplefilter("always")
+        request = llm._prepare_request([HumanMessage(content="test")])
+
+    assert len(warning_list) == 1
+    assert "'thinking_level' takes precedence for Gemini 3+ models" in str(
+        warning_list[0].message
+    )
+    config = request["config"]
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_level == ThinkingLevel.LOW
+    assert config.thinking_config.thinking_budget is None
 
 
 def test_thinking_budget_alone_still_works() -> None:
