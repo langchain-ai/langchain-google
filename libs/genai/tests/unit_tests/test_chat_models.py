@@ -95,6 +95,7 @@ from langchain_google_genai.chat_models import (
     _handle_server_error,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
+    _is_rerouted_gemini_25_model,
     _merge_http_options,
     _parse_chat_history,
     _parse_response_candidate,
@@ -6261,6 +6262,119 @@ def test_is_gemini_25_model() -> None:
     assert _is_gemini_25_model("gemini-pro-latest") is False
     assert _is_gemini_25_model("") is False
     assert _is_gemini_25_model(None) is False  # type: ignore
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.5-pro", True),
+        ("GEMINI-2.5-FLASH", True),
+        ("gemini-2.5-flash-lite", False),
+        ("gemini-2.5-flash-image", False),
+        ("gemini-2.5-flash-preview-tts", False),
+        ("gemini-3.5-flash-lite", False),
+        ("gemini-2.0-flash", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_rerouted_gemini_25_model(model: str | None, expected: bool) -> None:
+    assert _is_rerouted_gemini_25_model(model) is expected
+
+
+def _unsigned_tool_call_history() -> list[BaseMessage]:
+    return [
+        HumanMessage(content="What's the weather in SF?"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_weather",
+                    "args": {"city": "SF"},
+                    "id": "call_1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(content="sunny, 70F", tool_call_id="call_1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("model", "expects_signature"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.5-flash", True),
+        ("gemini-3.5-flash-lite", True),
+        ("gemini-2.5-flash-lite", False),
+        ("gemini-2.0-flash", False),
+    ],
+)
+def test_parse_chat_history_injects_signature_for_rerouted_models(
+    model: str, expects_signature: bool
+) -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model=model
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert len(function_call_parts) == 1
+    assert bool(function_call_parts[0].thought_signature) is expects_signature
+
+
+def test_thinking_budget_zero_omitted_for_gemini_25_flash() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+    )
+    assert llm._build_thinking_config() is None
+
+
+def test_thinking_budget_zero_omitted_keeps_include_thoughts() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+        include_thoughts=True,
+    )
+    config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget is None
+    assert config.include_thoughts is True
+
+
+@pytest.mark.parametrize(
+    ("model", "budget"),
+    [
+        ("gemini-2.5-flash-lite", 0),
+        ("gemini-2.5-pro", 0),
+        ("gemini-2.5-flash", 1024),
+    ],
+)
+def test_thinking_budget_kept_for_other_models(model: str, budget: int) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=budget,
+    )
+    config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget == budget
+
+
+def test_thinking_budget_zero_omitted_from_call_kwargs() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash", google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    assert llm._build_thinking_config(thinking_budget=0) is None
 
 
 def test_per_part_media_resolution_warning_gemini_25() -> None:

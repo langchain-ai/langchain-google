@@ -598,6 +598,16 @@ def _is_gemini_25_model(model_name: str) -> bool:
     return "gemini-2.5" in _normalize_gemini_model_name(model_name)
 
 
+# From 2026-12-01 Google serves these with Gemini 3.x models
+# (2.5-pro -> 3.8-flash, 2.5-flash -> 3.5-flash-lite).
+_REROUTED_GEMINI_25_MODELS = frozenset({"gemini-2.5-flash", "gemini-2.5-pro"})
+
+
+def _is_rerouted_gemini_25_model(model_name: str | None) -> bool:
+    """Checks if the model is a Gemini 2.5 model served by a Gemini 3.x model."""
+    return _normalize_gemini_model_name(model_name) in _REROUTED_GEMINI_25_MODELS
+
+
 _PROVIDER_RESOLVED_HOSTS = (
     "youtube.com",
     "youtu.be",
@@ -1690,8 +1700,9 @@ def _parse_chat_history(
     #
     # These models require a 'thought_signature' field in function calls for the
     # current active conversation loop. If missing (e.g., from older history or
-    # manual construction), the API may reject the request.
-    if model and _is_gemini_3_or_later(model):
+    # manual construction), the API may reject the request. Rerouted 2.5 models
+    # are served by Gemini 3.x models, so they need it too.
+    if model and (_is_gemini_3_or_later(model) or _is_rerouted_gemini_25_model(model)):
         # 1. Identify the "Active Loop":
         # Scan backwards to find the most recent User message that initiated he current
         # interaction (i.e., contains text/media, not just a tool response).
@@ -3910,6 +3921,17 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             config["thinking_budget"] = thinking_budget
         if include_thoughts is not None:
             config["include_thoughts"] = include_thoughts
+
+        # gemini-2.5-flash is served by gemini-3.5-flash-lite, which rejects
+        # thinking_budget=0 but already defaults to minimal thinking.
+        if (
+            config.get("thinking_budget") == 0
+            and "thinking_level" not in config
+            and _normalize_gemini_model_name(self.model) == "gemini-2.5-flash"
+        ):
+            config.pop("thinking_budget")
+            if not config:
+                return None
 
         # thinking_level takes precedence over thinking_budget for Gemini 3+ models
         if "thinking_level" in config and "thinking_budget" in config:
