@@ -8,8 +8,12 @@ from enum import Enum
 from urllib.parse import urlparse
 
 import filetype  # type: ignore[import-untyped]
-import requests
+import httpx
 from google.genai.types import Blob, FileData, Part
+from langchain_core._security._transport import ssrf_safe_client
+
+DEFAULT_REQUEST_TIMEOUT = 30.0
+DEFAULT_MAX_MEDIA_BYTES = 50 * 1024 * 1024
 
 # Note: noticed the previous generativelanguage_v1beta Part has a `part_metadata` field
 # that is not present in the genai.types.Part.
@@ -49,6 +53,28 @@ class ImageBytesLoader:
     - Google Cloud Storage URIs (gs://) passed directly to the API as file
         references
     """
+
+    def __init__(
+        self,
+        *,
+        http_client: httpx.Client | None = None,
+        timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        max_bytes: int | None = DEFAULT_MAX_MEDIA_BYTES,
+    ) -> None:
+        """Initialize the loader.
+
+        Args:
+            http_client: Optional custom `httpx.Client` to use for remote URL
+                fetches. When omitted, an SSRF-safe client from
+                `langchain_core` is created per request.
+            timeout: Request timeout in seconds when creating the default
+                SSRF-safe client.
+            max_bytes: Maximum response size in bytes. Set to `None` to
+                disable the size limit.
+        """
+        self._http_client = http_client
+        self._timeout = timeout
+        self._max_bytes = max_bytes
 
     def load_bytes(self, image_string: str) -> bytes:
         """Routes to the correct loader based on the `'image_string'`.
@@ -208,17 +234,48 @@ class ImageBytesLoader:
             url: Valid HTTP or HTTPS URL pointing to media content.
 
         Raises:
-            HTTPError: If the request fails.
+            SSRFBlockedError: If the URL or any redirect target resolves to a
+                blocked network address.
+            httpx.HTTPStatusError: If the request returns an error status.
+            ValueError: If the response exceeds `max_bytes`.
 
         Returns:
             Media bytes (images, PDFs, audio, video, etc.).
         """
-        response = requests.get(url)
+        if self._http_client is not None:
+            return self._fetch_bytes(self._http_client, url)
 
-        if not response.ok:
+        with ssrf_safe_client(timeout=self._timeout) as client:
+            return self._fetch_bytes(client, url)
+
+    def _fetch_bytes(self, client: httpx.Client, url: str) -> bytes:
+        """Stream response bytes from `url` while enforcing `max_bytes`."""
+        with client.stream("GET", url) as response:
             response.raise_for_status()
+            if self._max_bytes is not None:
+                content_length = response.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        declared_size = int(content_length)
+                    except ValueError:
+                        declared_size = None
+                    if declared_size is not None and declared_size > self._max_bytes:
+                        msg = (
+                            f"Remote media response size ({declared_size} bytes) "
+                            f"exceeds maximum allowed size of {self._max_bytes} bytes."
+                        )
+                        raise ValueError(msg)
 
-        return response.content
+            chunks = bytearray()
+            for chunk in response.iter_bytes():
+                chunks.extend(chunk)
+                if self._max_bytes is not None and len(chunks) > self._max_bytes:
+                    msg = (
+                        f"Remote media response exceeds maximum allowed size of "
+                        f"{self._max_bytes} bytes."
+                    )
+                    raise ValueError(msg)
+            return bytes(chunks)
 
     def _is_url(self, url_string: str) -> bool:
         """Checks if a url is valid.
