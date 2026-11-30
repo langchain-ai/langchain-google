@@ -3947,6 +3947,14 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             and not self._use_vertexai  # type: ignore[attr-defined]
             and _normalize_gemini_model_name(self.model) == "gemini-2.5-flash"
         ):
+            warnings.warn(
+                "On the Gemini API, 'gemini-2.5-flash' is served by "
+                "'gemini-3.5-flash-lite', which does not accept thinking_budget=0. "
+                "thinking_budget=0 will be ignored and the model will use its "
+                "default minimal thinking.",
+                UserWarning,
+                stacklevel=2,
+            )
             config.pop("thinking_budget")
             if not config:
                 return None

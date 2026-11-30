@@ -6341,7 +6341,8 @@ def test_thinking_budget_zero_omitted_for_gemini_25_flash() -> None:
         google_api_key=SecretStr(FAKE_API_KEY),
         thinking_budget=0,
     )
-    assert llm._build_thinking_config() is None
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        assert llm._build_thinking_config() is None
 
 
 def test_thinking_budget_zero_omitted_keeps_include_thoughts() -> None:
@@ -6351,7 +6352,8 @@ def test_thinking_budget_zero_omitted_keeps_include_thoughts() -> None:
         thinking_budget=0,
         include_thoughts=True,
     )
-    config = llm._build_thinking_config()
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        config = llm._build_thinking_config()
     assert config is not None
     assert config.thinking_budget is None
     assert config.include_thoughts is True
@@ -6371,7 +6373,9 @@ def test_thinking_budget_kept_for_other_models(model: str, budget: int) -> None:
         google_api_key=SecretStr(FAKE_API_KEY),
         thinking_budget=budget,
     )
-    config = llm._build_thinking_config()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = llm._build_thinking_config()
     assert config is not None
     assert config.thinking_budget == budget
 
@@ -6410,7 +6414,9 @@ def test_thinking_budget_zero_kept_on_vertex() -> None:
         project="test-project",
         thinking_budget=0,
     )
-    config = llm._build_thinking_config()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = llm._build_thinking_config()
     assert config is not None
     assert config.thinking_budget == 0
 
@@ -6421,7 +6427,8 @@ def test_thinking_budget_zero_omitted_from_thinking_config_dict() -> None:
         google_api_key=SecretStr(FAKE_API_KEY),
         thinking_config={"thinking_budget": 0, "include_thoughts": False},
     )
-    config = llm._build_thinking_config()
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        config = llm._build_thinking_config()
     assert config is not None
     assert config.thinking_budget is None
     assert config.include_thoughts is False
@@ -6444,7 +6451,8 @@ def test_thinking_budget_zero_omitted_from_call_kwargs() -> None:
     llm = ChatGoogleGenerativeAI(
         model="gemini-2.5-flash", google_api_key=SecretStr(FAKE_API_KEY)
     )
-    assert llm._build_thinking_config(thinking_budget=0) is None
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        assert llm._build_thinking_config(thinking_budget=0) is None
 
 
 @pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
