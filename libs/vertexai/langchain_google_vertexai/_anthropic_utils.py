@@ -251,7 +251,10 @@ def _format_message_anthropic(
                         doc_type = "document"
                     else:
                         doc_type = "image"
-                    content.append({"type": doc_type, "source": source})
+
+                    image_url_block = {"type": doc_type, "source": source}
+                    _copy_block_fields(block, image_url_block, ("cache_control",))
+                    content.append(image_url_block)
                     continue
 
                 if block["type"] == "tool_use":
@@ -351,12 +354,50 @@ def _format_image_content_block(block: dict, project: str | None = None) -> dict
 
     LangChain image blocks use `{"type": "image", "base64": ..., "mime_type": ...}`
     but Anthropic expects `{"type": "image", "source": {"type": "base64", ...}}`.
+    `cache_control` is carried over from the block, its `extras` or its
+    `metadata`, so prompt-cache breakpoints on image blocks are not lost.
 
     Raises:
         ValueError: If block has no recognized image data field.
     """
     if "source" in block:
         return block
+
+    formatted_block = _convert_image_content_block(block, project)
+    _copy_block_fields(block, formatted_block, ("cache_control",))
+
+    return formatted_block
+
+
+def _copy_block_fields(
+    block: dict[str, Any], target: dict[str, Any], keys: Sequence[str]
+) -> None:
+    """Copy Anthropic fields from a LangChain block onto its converted form.
+
+    Standard (v1) blocks may carry provider-specific fields such as
+    `cache_control` at the top level, in `extras` or in `metadata`; the first
+    match wins.
+
+    Args:
+        block: The LangChain content block being converted.
+        target: The Anthropic wire-format block to copy the fields onto.
+        keys: The field names to carry over.
+    """
+    containers = (block, block.get("extras") or {}, block.get("metadata") or {})
+
+    for key in keys:
+        for container in containers:
+            if key in container:
+                target[key] = container[key]
+                break
+
+
+def _convert_image_content_block(block: dict, project: str | None) -> dict:
+    """Build the Anthropic image block for a LangChain image block's source.
+
+    Raises:
+        ValueError: If block has no recognized image data field.
+    """
     if "base64" in block:
         return {
             "type": "image",
@@ -498,13 +539,9 @@ def _format_document_content_block(block: dict) -> dict:
         "type": "document",
         "source": _format_document_source(block),
     }
-    for key in ("cache_control", "citations", "title", "context"):
-        if key in block:
-            formatted_block[key] = block[key]
-        elif key in (block.get("extras") or {}):
-            formatted_block[key] = block["extras"][key]
-        elif key in (block.get("metadata") or {}):
-            formatted_block[key] = block["metadata"][key]
+    _copy_block_fields(
+        block, formatted_block, ("cache_control", "citations", "title", "context")
+    )
     return formatted_block
 
 
