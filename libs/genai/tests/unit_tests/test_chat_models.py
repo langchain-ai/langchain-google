@@ -582,9 +582,13 @@ def test_parse_history() -> None:
     [
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
     ],
 )
 def test_fixed_sampling_models_reject_model_prefill(model: str) -> None:
@@ -1675,7 +1679,7 @@ def test_temperature_default_by_model_version() -> None:
     assert llm_gemini_4.temperature is None
 
     llm_gemini_2_5 = ChatGoogleGenerativeAI(
-        model="gemini-2.5-flash",
+        model="gemini-2.5-flash-lite",
         google_api_key=SecretStr(FAKE_API_KEY),
     )
     assert llm_gemini_2_5.temperature == 0.7
@@ -6222,6 +6226,8 @@ def test_thinking_budget_and_include_thoughts_with_structured_output() -> None:
         ("models/gemini-3.6-flash", True),
         ("publishers/google/models/gemini-3.5-flash-lite-001", True),
         ("GEMINI-3.6-FLASH", True),
+        ("gemini-3.7-flash", True),
+        ("gemini-3.8-flash", True),
         ("gemini-4-carbon", True),
         ("gemini-4-hydrogen", True),
         ("gemini-4-neon", True),
@@ -6439,6 +6445,44 @@ def test_thinking_budget_zero_omitted_from_call_kwargs() -> None:
         model="gemini-2.5-flash", google_api_key=SecretStr(FAKE_API_KEY)
     )
     assert llm._build_thinking_config(thinking_budget=0) is None
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
+def test_rerouted_gemini_25_defaults_temperature_to_none(model: str) -> None:
+    llm = ChatGoogleGenerativeAI(model=model, google_api_key=SecretStr(FAKE_API_KEY))
+    assert llm.temperature is None
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
+def test_rerouted_gemini_25_on_vertex_keeps_prefill_and_sampling(model: str) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        vertexai=True,
+        project="test-project",
+        top_k=10,
+    )
+    assert llm.temperature == 0.7
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request(
+            [HumanMessage(content="Complete this"), AIMessage(content="Once upon")]
+        )
+    request_config = request["config"].model_dump(exclude_unset=True)
+    assert request_config["temperature"] == 0.7
+    assert request_config["top_k"] == 10
+
+
+def test_gemini_25_flash_lite_keeps_prefill_and_sampling() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-lite", google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    assert llm.temperature == 0.7
+    request = llm._prepare_request(
+        [HumanMessage(content="Complete this"), AIMessage(content="Once upon")]
+    )
+    assert request["config"].model_dump(exclude_unset=True)["temperature"] == 0.7
 
 
 def test_per_part_media_resolution_warning_gemini_25() -> None:
@@ -7106,9 +7150,13 @@ def test_generation_config_constructor_defaults_are_preserved() -> None:
     [
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
     ],
 )
 @pytest.mark.parametrize(

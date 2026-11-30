@@ -557,6 +557,8 @@ _FIXED_SAMPLING_AND_NO_PREFILL_MODELS = frozenset(
     {
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
@@ -600,12 +602,24 @@ def _is_gemini_25_model(model_name: str) -> bool:
 
 # From 2026-12-01 Google serves these with Gemini 3.x models
 # (2.5-pro -> 3.8-flash, 2.5-flash -> 3.5-flash-lite).
-_REROUTED_GEMINI_25_MODELS = frozenset({"gemini-2.5-flash", "gemini-2.5-pro"})
+_REROUTED_GEMINI_25_MODELS = {
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+}
 
 
 def _is_rerouted_gemini_25_model(model_name: str | None) -> bool:
     """Checks if the model is a Gemini 2.5 model served by a Gemini 3.x model."""
     return _normalize_gemini_model_name(model_name) in _REROUTED_GEMINI_25_MODELS
+
+
+def _serving_model(model_name: str, *, use_vertexai: bool) -> str:
+    """Returns the model that serves the request, accounting for the 2.5 reroute."""
+    if use_vertexai:
+        return model_name
+    return _REROUTED_GEMINI_25_MODELS.get(
+        _normalize_gemini_model_name(model_name), model_name
+    )
 
 
 _PROVIDER_RESOLVED_HOSTS = (
@@ -3563,7 +3577,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     def validate_environment(self) -> Self:
         """Validates params and builds client."""
         if "temperature" not in self.model_fields_set and _is_gemini_3_or_later(
-            self.model
+            _serving_model(self.model, use_vertexai=self._use_vertexai)  # type: ignore[attr-defined]
         ):
             self.temperature = None
 
@@ -4054,7 +4068,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             use_vertexai=self._use_vertexai,  # type: ignore[attr-defined]
         )
         if (
-            _uses_fixed_sampling_and_disallows_prefill(self.model)
+            _uses_fixed_sampling_and_disallows_prefill(
+                _serving_model(self.model, use_vertexai=self._use_vertexai)  # type: ignore[attr-defined]
+            )
             and history
             and history[-1].role == "model"
         ):
@@ -4347,7 +4363,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             image_config_obj = ImageConfig(**image_config_dict)
 
         request_params = params.model_dump(exclude_unset=True)
-        if _uses_fixed_sampling_and_disallows_prefill(self.model):
+        if _uses_fixed_sampling_and_disallows_prefill(
+            _serving_model(self.model, use_vertexai=self._use_vertexai)  # type: ignore[attr-defined]
+        ):
             # These models use fixed sampling defaults and ignore custom sampling
             # parameters. Drop them from the request and warn so an explicitly-set
             # value isn't silently discarded (consistent with how superseded
