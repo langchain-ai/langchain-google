@@ -480,7 +480,7 @@ def test_anthropic_vertex_profile_missing_max_output_tokens(
 
 def test_profile() -> None:
     model = ChatVertexAI(
-        model="meta/llama-3.3-70b-instruct-maas",
+        model="meta/llama-4-scout-17b-16e-instruct-maas",
         project="test-project",
         location="moon-dark1",
     )
