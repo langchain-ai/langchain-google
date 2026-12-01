@@ -95,6 +95,7 @@ from langchain_google_genai.chat_models import (
     _handle_server_error,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
+    _is_rerouted_gemini_25_model,
     _merge_http_options,
     _parse_chat_history,
     _parse_response_candidate,
@@ -581,9 +582,13 @@ def test_parse_history() -> None:
     [
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
     ],
 )
 def test_fixed_sampling_models_reject_model_prefill(model: str) -> None:
@@ -1674,7 +1679,7 @@ def test_temperature_default_by_model_version() -> None:
     assert llm_gemini_4.temperature is None
 
     llm_gemini_2_5 = ChatGoogleGenerativeAI(
-        model="gemini-2.5-flash",
+        model="gemini-2.5-flash-lite",
         google_api_key=SecretStr(FAKE_API_KEY),
     )
     assert llm_gemini_2_5.temperature == 0.7
@@ -6221,6 +6226,8 @@ def test_thinking_budget_and_include_thoughts_with_structured_output() -> None:
         ("models/gemini-3.6-flash", True),
         ("publishers/google/models/gemini-3.5-flash-lite-001", True),
         ("GEMINI-3.6-FLASH", True),
+        ("gemini-3.7-flash", True),
+        ("gemini-3.8-flash", True),
         ("gemini-4-carbon", True),
         ("gemini-4-hydrogen", True),
         ("gemini-4-neon", True),
@@ -6261,6 +6268,229 @@ def test_is_gemini_25_model() -> None:
     assert _is_gemini_25_model("gemini-pro-latest") is False
     assert _is_gemini_25_model("") is False
     assert _is_gemini_25_model(None) is False  # type: ignore
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.5-pro", True),
+        ("GEMINI-2.5-FLASH", True),
+        ("gemini-2.5-flash-lite", False),
+        ("gemini-2.5-flash-image", False),
+        ("gemini-2.5-flash-preview-tts", False),
+        ("gemini-3.5-flash-lite", False),
+        ("gemini-2.0-flash", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_rerouted_gemini_25_model(model: str | None, expected: bool) -> None:
+    assert _is_rerouted_gemini_25_model(model) is expected
+
+
+def _unsigned_tool_call_history() -> list[BaseMessage]:
+    return [
+        HumanMessage(content="What's the weather in SF?"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_weather",
+                    "args": {"city": "SF"},
+                    "id": "call_1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(content="sunny, 70F", tool_call_id="call_1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("model", "expects_signature"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.5-flash", True),
+        ("gemini-3.5-flash-lite", True),
+        ("gemini-2.5-flash-lite", False),
+        ("gemini-2.0-flash", False),
+    ],
+)
+def test_parse_chat_history_injects_signature_for_rerouted_models(
+    model: str, expects_signature: bool
+) -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model=model
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert len(function_call_parts) == 1
+    assert bool(function_call_parts[0].thought_signature) is expects_signature
+
+
+def test_thinking_budget_zero_omitted_for_gemini_25_flash() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        assert llm._build_thinking_config() is None
+
+
+def test_thinking_budget_zero_omitted_keeps_include_thoughts() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+        include_thoughts=True,
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget is None
+    assert config.include_thoughts is True
+
+
+@pytest.mark.parametrize(
+    ("model", "budget"),
+    [
+        ("gemini-2.5-flash-lite", 0),
+        ("gemini-2.5-pro", 0),
+        ("gemini-2.5-flash", 1024),
+    ],
+)
+def test_thinking_budget_kept_for_other_models(model: str, budget: int) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=budget,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget == budget
+
+
+def test_parse_chat_history_skips_rerouted_signature_on_vertex() -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model="gemini-2.5-flash", use_vertexai=True
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert not function_call_parts[0].thought_signature
+
+
+def test_parse_chat_history_keeps_gemini_3_signature_on_vertex() -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model="gemini-3.8-flash", use_vertexai=True
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert function_call_parts[0].thought_signature
+
+
+def test_thinking_budget_zero_kept_on_vertex() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        vertexai=True,
+        project="test-project",
+        thinking_budget=0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget == 0
+
+
+def test_thinking_budget_zero_omitted_from_thinking_config_dict() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinking_budget": 0, "include_thoughts": False},
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget is None
+    assert config.include_thoughts is False
+
+
+def test_thinking_budget_zero_with_call_time_thinking_level() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+    )
+    with pytest.warns(UserWarning):
+        config = llm._build_thinking_config(thinking_level="low")
+    assert config is not None
+    assert config.thinking_level == ThinkingLevel.LOW
+    assert config.thinking_budget is None
+
+
+def test_thinking_budget_zero_omitted_from_call_kwargs() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash", google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        assert llm._build_thinking_config(thinking_budget=0) is None
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
+def test_rerouted_gemini_25_defaults_temperature_to_none(model: str) -> None:
+    llm = ChatGoogleGenerativeAI(model=model, google_api_key=SecretStr(FAKE_API_KEY))
+    assert llm.temperature is None
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
+def test_rerouted_gemini_25_on_vertex_keeps_prefill_and_sampling(model: str) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        vertexai=True,
+        project="test-project",
+        top_k=10,
+    )
+    assert llm.temperature == 0.7
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request(
+            [HumanMessage(content="Complete this"), AIMessage(content="Once upon")]
+        )
+    request_config = request["config"].model_dump(exclude_unset=True)
+    assert request_config["temperature"] == 0.7
+    assert request_config["top_k"] == 10
+
+
+def test_gemini_25_flash_lite_keeps_prefill_and_sampling() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-lite", google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    assert llm.temperature == 0.7
+    request = llm._prepare_request(
+        [HumanMessage(content="Complete this"), AIMessage(content="Once upon")]
+    )
+    assert request["config"].model_dump(exclude_unset=True)["temperature"] == 0.7
 
 
 def test_per_part_media_resolution_warning_gemini_25() -> None:
@@ -6928,9 +7158,13 @@ def test_generation_config_constructor_defaults_are_preserved() -> None:
     [
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
     ],
 )
 @pytest.mark.parametrize(
