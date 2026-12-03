@@ -725,7 +725,7 @@ def _build_tool_blocks_for_message(
         b.get("id")
         for b in existing_blocks
         if isinstance(b, Mapping)
-        and b.get("type") in ("tool_call", "tool_call_chunk")
+        and b.get("type") in ("tool_call", "tool_call_chunk", "invalid_tool_call")
         and b.get("id")
     }
     raw_sigs = message.additional_kwargs.get(_FC_THOUGHT_SIGS_KEY)
@@ -780,6 +780,20 @@ def _build_tool_blocks_for_message(
             if sig_map.get(cid):
                 final_tc["extras"] = {"signature": sig_map[cid]}
             out.append(cast("types.ContentBlock", final_tc))
+    for itc in message.invalid_tool_calls:
+        cid = itc.get("id")
+        if cid and cid in present_ids:
+            continue
+        inv_blk: dict[str, Any] = {
+            "type": "invalid_tool_call",
+            "id": cid,
+            "name": itc.get("name"),
+            "args": itc.get("args"),
+            "error": itc.get("error"),
+        }
+        if cid and cid in idx_map:
+            inv_blk["index"] = idx_map[cid]
+        out.append(cast("types.ContentBlock", inv_blk))
     return out
 
 
@@ -848,9 +862,12 @@ def _core_convert_to_v1(message: AIMessage) -> list[types.ContentBlock]:
 
 
 def _translate_interactions_v1_message(
-    message: AIMessage, *, is_chunk_streaming: bool
+    message: AIMessage,
+    *,
+    is_chunk_streaming: bool,
+    include_fallback_audio: bool = True,
 ) -> list[types.ContentBlock]:
-    """Translate an `output_version='interactions/v1'` message or chunk to v1 blocks."""
+    """Normalize an Interactions message or chunk into standard v1 content blocks."""
     blocks: list[types.ContentBlock] = []
     if isinstance(message.content, str):
         if message.content:
@@ -865,8 +882,7 @@ def _translate_interactions_v1_message(
                     and isinstance(message, AIMessageChunk)
                     and raw.get("type") == "tool_call"
                 ):
-                    # Streamed incrementally via message.tool_call_chunks during SSE;
-                    # kept in raw content so sum(chunks) matches unary interactions/v1.
+                    # Streamed incrementally via message.tool_call_chunks during SSE.
                     continue
                 conv = _convert_interactions_dict_item(raw)
                 if conv is not None:
@@ -898,7 +914,8 @@ def _translate_interactions_v1_message(
 
     aud = message.additional_kwargs.get("audio")
     if (
-        isinstance(aud, bytes)
+        include_fallback_audio
+        and isinstance(aud, bytes)
         and aud
         and not any(b.get("type") == "audio" for b in blocks)
     ):
@@ -925,11 +942,7 @@ def _translate_interactions_v1_message(
 def _is_interactions_message(message: AIMessage) -> bool:
     """Return True when `message` was produced by the Gemini Interactions API."""
     meta = message.response_metadata or {}
-    return (
-        "interaction_id" in meta
-        or "status" in meta
-        or meta.get("output_version") == "interactions/v1"
-    )
+    return "interaction_id" in meta or "status" in meta
 
 
 def _relocate_multistep_citations(
@@ -1189,8 +1202,6 @@ def translate_genai_content(message: AIMessage) -> list[types.ContentBlock]:
     Returns:
         Derived standard v1 `ContentBlock` dictionaries.
     """
-    if message.response_metadata.get("output_version") == "interactions/v1":
-        return _translate_interactions_v1_message(message, is_chunk_streaming=False)
     if _is_interactions_message(message):
         return _translate_interactions_v0_message(message, is_chunk_streaming=False)
     return _translate_legacy_genai_message(message)
@@ -1205,10 +1216,6 @@ def translate_genai_content_chunk(message: AIMessageChunk) -> list[types.Content
     Returns:
         Derived standard v1 `ContentBlock` (and `ToolCallChunk`) dictionaries.
     """
-    if message.response_metadata.get("output_version") == "interactions/v1":
-        return _translate_interactions_v1_message(
-            message, is_chunk_streaming=message.chunk_position != "last"
-        )
     if _is_interactions_message(message):
         return _translate_interactions_v0_message(
             message, is_chunk_streaming=message.chunk_position != "last"

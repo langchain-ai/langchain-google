@@ -321,11 +321,11 @@ def test_configurable_fields_and_init_chat_model(backend_config: dict) -> None:
     assert "GAMMA" in r_init.text.upper()
 
 
-@pytest.mark.parametrize("output_version", [None, "v0", "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v0", "v1"])
 def test_output_versions_invoke_and_stream(
     backend_config: dict, output_version: str | None
 ) -> None:
-    """Verify non-streaming and streaming across all 4 `output_version` modes."""
+    """Verify non-streaming and streaming across standard `output_version` modes."""
     kwargs: dict[str, Any] = {
         "model": _FLASH_MODEL,
         "use_interactions_api": True,
@@ -368,10 +368,6 @@ def test_output_versions_invoke_and_stream(
         assert any(
             isinstance(b, dict) and b.get("type") == "text" for b in full.content
         )
-    elif output_version == "interactions/v1":
-        assert inv.response_metadata.get("output_version") == "interactions/v1"
-        assert isinstance(inv.content, list)
-        assert any(isinstance(b, dict) and b.get("type") == "text" for b in inv.content)
 
 
 async def test_stream_events_v3(backend_config: dict) -> None:
@@ -405,7 +401,7 @@ async def test_stream_events_v3(backend_config: dict) -> None:
 
 
 def test_builtin_google_search_citations(backend_config: dict) -> None:
-    """Verify `google_search` populates grounding metadata, v1, and interactions/v1."""
+    """Verify `google_search` populates grounding metadata and v1 server tool blocks."""
     query = (
         "Use Google Search to check what the current latest major Python 3 release "
         "series is and who created Python, citing official web sources."
@@ -434,23 +430,15 @@ def test_builtin_google_search_citations(backend_config: dict) -> None:
                 if ann.get("type") == "citation":
                     assert "url" in ann or "title" in ann
 
-    llm_ia = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
-        use_interactions_api=True,
-        output_version="interactions/v1",
-        timeout=120,
-        **backend_config,
-    )
-    resp_ia = llm_ia.invoke(query, tools=[{"type": "google_search"}])
-    assert isinstance(resp_ia.content, list)
-    ia_calls = [
+    assert isinstance(resp.content, list)
+    search_calls = [
         b
-        for b in resp_ia.content
+        for b in resp.content
         if isinstance(b, dict)
         and b.get("type") == "server_tool_call"
         and b.get("name") == "google_search"
     ]
-    assert ia_calls, f"Expected google_search server_tool_call in {resp_ia.content}"
+    assert search_calls, f"Expected google_search server_tool_call in {resp.content}"
 
 
 def test_builtin_code_execution(backend_config: dict) -> None:

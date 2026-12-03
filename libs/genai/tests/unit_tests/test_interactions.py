@@ -145,25 +145,32 @@ def test_use_interactions_api_priority_cascade(
     llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
     assert llm._use_interactions_api({}) is False
 
-    # Priority 4: output_version == "interactions/v1"
+    # output_version NEVER triggers Interactions API routing (neither v1 nor arbitrary)
     llm_ov = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
         google_api_key=FAKE_API_KEY,
-        output_version="interactions/v1",
+        output_version="v1",
     )
-    assert llm_ov._use_interactions_api({}) is True
-
-    # Priority 3: env var (evaluated at construction) overrides output_version and
-    # auto-routing
-    monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "FALSE")
-    llm_ov_env_false = ChatGoogleGenerativeAI(
+    assert llm_ov._use_interactions_api({}) is False
+    assert llm_ov._use_interactions_api({"output_version": "interactions/v1"}) is False
+    llm_ov_legacy = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
         google_api_key=FAKE_API_KEY,
         output_version="interactions/v1",
     )
-    assert llm_ov_env_false._use_interactions_api({}) is False
-    # Existing instance captured unset env at init and is unaffected by later mutation
-    assert llm_ov._use_interactions_api({}) is True
+    assert llm_ov_legacy._use_interactions_api({}) is False
+
+    # LC_OUTPUT_VERSION env var also NEVER routes to Interactions API
+    for lc_ov in ("v1", "interactions/v1"):
+        monkeypatch.setenv("LC_OUTPUT_VERSION", lc_ov)
+        llm_lc_ov = ChatGoogleGenerativeAI(
+            model=MODEL_NAME, google_api_key=FAKE_API_KEY
+        )
+        assert llm_lc_ov._use_interactions_api({}) is False
+    monkeypatch.delenv("LC_OUTPUT_VERSION", raising=False)
+
+    # Priority 3: env var (evaluated at construction) overrides auto-routing
+    monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "FALSE")
     llm_prev = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
         google_api_key=FAKE_API_KEY,
@@ -178,6 +185,8 @@ def test_use_interactions_api_priority_cascade(
         )
         assert llm_env_true.use_interactions_api is None
         assert llm_env_true._use_interactions_api({}) is True
+    # Existing instance captured unset env at init and is unaffected by later mutation
+    assert llm._use_interactions_api({}) is False
 
     # Priority 2: self.use_interactions_api overrides env var
     llm_explicit_false = ChatGoogleGenerativeAI(
@@ -1293,7 +1302,7 @@ def test_httpx2_and_timeout_error_classification_and_scoped_client() -> None:
 
 
 def test_generate_content_handles_file_data_and_skips_non_code_server_results() -> None:
-    """Replay `file_data`, `interactions/v1`, and MCP results to `generateContent`."""
+    """Replay `file_data`, `v1`, and MCP results to `generateContent`."""
     from langchain_core.messages import HumanMessage
 
     llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
@@ -1336,7 +1345,7 @@ def test_generate_content_handles_file_data_and_skips_non_code_server_results() 
         ],
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "output_version": "v1",
         },
     )
     # Note: full `_compat` video conversion runs once `_compat` is loaded; check MCP
@@ -1371,7 +1380,7 @@ def test_generate_content_handles_file_data_and_skips_non_code_server_results() 
     assert mcp_parts is not None
     assert all(p.code_execution_result is None for p in mcp_parts)
     assert [p.text for p in mcp_parts] == ["done"]
-    assert ai_ia_v1.response_metadata["output_version"] == "interactions/v1"
+    assert ai_ia_v1.response_metadata["output_version"] == "v1"
 
 
 def test_interactions_env_var_init_capture_validation_and_tracing_endpoint(

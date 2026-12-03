@@ -31,6 +31,7 @@ from pydantic import BaseModel
 from pydantic.v1 import BaseModel as BaseModelV1
 
 from langchain_google_genai._common import SafetySettingDict
+from langchain_google_genai._compat import _translate_interactions_v1_message
 from langchain_google_genai._function_utils import _ToolChoiceType
 from langchain_google_genai._interactions_request import (
     _aprepare_interactions_request,
@@ -645,10 +646,10 @@ def _interaction_to_result(
     if status in ("failed", "cancelled"):
         _raise_for_interaction_status(interaction, eff_model or "unknown")
 
-    is_ia_v1 = output_version == "interactions/v1"
+    is_v1 = output_version == "v1"
     steps = _slice_output_steps(_get_field(interaction, "steps") or [])
 
-    content: str | list[Any] | None = [] if is_ia_v1 else None
+    content: str | list[Any] | None = [] if is_v1 else None
     additional_kwargs: dict[str, Any] = {}
     tool_calls: list[Any] = []
     invalid_tool_calls: list[Any] = []
@@ -678,7 +679,7 @@ def _interaction_to_result(
     def _emit_pending_thought_for_server_call() -> None:
         nonlocal pending_sig, current_segment_sig
         if pending_sig:
-            if is_ia_v1:
+            if is_v1:
                 _add_block(
                     {
                         "type": "reasoning",
@@ -707,7 +708,7 @@ def _interaction_to_result(
                     t_val = _get_field(s_item, "text")
                     if isinstance(t_val, str) and t_val:
                         summary_texts.append(t_val)
-                elif s_type == "image" and is_ia_v1:
+                elif s_type == "image" and is_v1:
                     img_d = _get_field(s_item, "data")
                     if img_d:
                         summary_images.append(
@@ -721,7 +722,7 @@ def _interaction_to_result(
             joined_thought = "".join(summary_texts)
             current_segment_sig = step_sig
             if joined_thought:
-                if is_ia_v1:
+                if is_v1:
                     r_blk: dict[str, Any] = {
                         "type": "reasoning",
                         "reasoning": joined_thought,
@@ -759,7 +760,7 @@ def _interaction_to_result(
                     )
                     attached_sig = pending_sig
                     pending_sig = None
-                    if is_ia_v1:
+                    if is_v1:
                         ia_txt: dict[str, Any] = {"type": "text", "text": txt}
                         if block_cits:
                             ia_txt["annotations"] = block_cits
@@ -795,7 +796,7 @@ def _interaction_to_result(
                     img_uri = _get_field(item, "uri")
                     attached_sig = pending_sig
                     pending_sig = None
-                    if is_ia_v1:
+                    if is_v1:
                         ia_img: dict[str, Any] = {"type": "image", "mime_type": mime}
                         if img_b64:
                             ia_img["base64"] = img_b64
@@ -827,7 +828,7 @@ def _interaction_to_result(
                     aud_uri = _get_field(item, "uri")
                     if aud_b64:
                         audio_items.append(item)
-                    if is_ia_v1:
+                    if is_v1:
                         ia_aud: dict[str, Any] = {
                             "type": "audio",
                             "mime_type": aud_mime,
@@ -861,7 +862,7 @@ def _interaction_to_result(
                     vid_mime = str(_get_field(item, "mime_type") or "video/mp4")
                     vid_b64 = _get_field(item, "data")
                     vid_uri = _get_field(item, "uri")
-                    if is_ia_v1 or vid_b64:
+                    if is_v1 or vid_b64:
                         v_blk: dict[str, Any] = {"type": "video", "mime_type": vid_mime}
                         if vid_b64:
                             v_blk["base64"] = vid_b64
@@ -881,7 +882,7 @@ def _interaction_to_result(
                     doc_mime = str(_get_field(item, "mime_type") or "application/pdf")
                     doc_b64 = _get_field(item, "data")
                     doc_uri = _get_field(item, "uri")
-                    if is_ia_v1 or doc_b64:
+                    if is_v1 or doc_b64:
                         f_blk: dict[str, Any] = {"type": "file", "mime_type": doc_mime}
                         if doc_b64:
                             f_blk["base64"] = doc_b64
@@ -909,7 +910,7 @@ def _interaction_to_result(
             pending_sig = None
             if sig_for_fc:
                 _record_fc_sig(fc_id, sig_for_fc)
-            if is_ia_v1 and fc_args is not None:
+            if is_v1 and fc_args is not None:
                 tc_blk: dict[str, Any] = {
                     "type": "tool_call",
                     "id": fc_id,
@@ -919,6 +920,17 @@ def _interaction_to_result(
                 if sig_for_fc:
                     tc_blk["extras"] = {"signature": sig_for_fc}
                 _add_block(tc_blk)
+            elif is_v1 and invalid_tool_calls:
+                itc = invalid_tool_calls[-1]
+                _add_block(
+                    {
+                        "type": "invalid_tool_call",
+                        "id": itc.get("id"),
+                        "name": itc.get("name"),
+                        "args": itc.get("args"),
+                        "error": itc.get("error"),
+                    }
+                )
             continue
 
         if stype == "code_execution_call":
@@ -931,7 +943,7 @@ def _interaction_to_result(
                 else "python"
             )
             cid = str(_get_field(step, "id") or uuid.uuid4())
-            if is_ia_v1:
+            if is_v1:
                 stc: dict[str, Any] = {
                     "type": "server_tool_call",
                     "name": "code_interpreter",
@@ -960,7 +972,7 @@ def _interaction_to_result(
             out_ce = str(_get_field(step, "result") or "")
             is_err = bool(_get_field(step, "is_error"))
             outcome = 2 if is_err else 1
-            if is_ia_v1:
+            if is_v1:
                 str_ce: dict[str, Any] = {
                     "type": "server_tool_result",
                     "tool_call_id": cid,
@@ -1006,7 +1018,7 @@ def _interaction_to_result(
                 gs_blk["extras"]["search_type"] = _get_field(step, "search_type")
             if step_sig:
                 gs_blk["extras"]["signature"] = step_sig
-            if is_ia_v1:
+            if is_v1:
                 _add_block(gs_blk)
             continue
 
@@ -1014,7 +1026,7 @@ def _interaction_to_result(
             current_segment_sig = None
             saw_grounding_step = True
             gs_res = _dump_plain(_get_field(step, "result") or [])
-            if is_ia_v1:
+            if is_v1:
                 gsr_blk: dict[str, Any] = {
                     "type": "server_tool_result",
                     "tool_call_id": str(_get_field(step, "call_id") or ""),
@@ -1069,7 +1081,7 @@ def _interaction_to_result(
                 "args": args_d if isinstance(args_d, dict) else {},
                 "extras": extras_c,
             }
-            if is_ia_v1 or stype in ("processing_call", "mcp_server_tool_call"):
+            if is_v1 or stype in ("processing_call", "mcp_server_tool_call"):
                 _add_block(stc_other)
             continue
 
@@ -1118,7 +1130,7 @@ def _interaction_to_result(
                 "output": res_dumped,
                 "extras": extras_r,
             }
-            if is_ia_v1 or stype in ("processing_result", "mcp_server_tool_result"):
+            if is_v1 or stype in ("processing_result", "mcp_server_tool_result"):
                 _add_block(str_other)
 
     if audio_items:
@@ -1134,7 +1146,7 @@ def _interaction_to_result(
         content = [] if _is_gemini_3_or_later(eff_model) else ""
 
     if (
-        not is_ia_v1
+        not is_v1
         and isinstance(content, list)
         and any(isinstance(it, Mapping) and "executable_code" in it for it in content)
     ):
@@ -1204,8 +1216,6 @@ def _interaction_to_result(
         and status in ("requires_continuation", "incomplete")
     ):
         response_metadata["continuation_token"] = cont_tok
-    if is_ia_v1:
-        response_metadata["output_version"] = "interactions/v1"
 
     generation_info: dict[str, Any] = {
         "finish_reason": finish_reason,
@@ -1243,8 +1253,10 @@ def _interaction_to_result(
         usage_metadata=usage_meta,
         id=msg_id,
     )
-    if output_version == "v1":
-        v1_blocks = ai_message.content_blocks
+    if is_v1:
+        v1_blocks = _translate_interactions_v1_message(
+            ai_message, is_chunk_streaming=False
+        )
         response_metadata_v1 = {**response_metadata, "output_version": "v1"}
         ai_message = ai_message.model_copy(
             update={

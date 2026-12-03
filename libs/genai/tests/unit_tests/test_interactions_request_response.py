@@ -375,7 +375,7 @@ def test_assistant_step_order_interleaved_segments_and_signatures() -> None:
             ],
         }
     )
-    for ov in (None, "v1", "interactions/v1"):
+    for ov in (None, "v1"):
         res = _interaction_to_result(
             raw_interaction, requested_store=True, output_version=ov
         )
@@ -1039,11 +1039,9 @@ def test_utf8_citation_offsets_grounding_usage_and_parsed_pydantic() -> None:
         "output_token_details": {"reasoning": 45},
     }
 
-    # interactions/v1 exposes server_tool_call/result + inline annotations
+    # v1 exposes server_tool_call/result + inline annotations
     msg_ia = (
-        _interaction_to_result(
-            inter, requested_store=False, output_version="interactions/v1"
-        )
+        _interaction_to_result(inter, requested_store=False, output_version="v1")
         .generations[0]
         .message
     )
@@ -1358,8 +1356,8 @@ def test_all_server_tool_and_multimodal_output_steps_and_replay() -> None:
     assert "processing_result" not in rep_types
     _serialize_sdk_body({"model": MODEL_NAME, "input": replayed, "store": False})
 
-    # Also verify interactions/v1 output format covers all blocks cleanly
-    res_ia = _interaction_to_result(inter, output_version="interactions/v1")
+    # Also verify v1 output format covers all blocks cleanly
+    res_ia = _interaction_to_result(inter, output_version="v1")
     ia_types = [b["type"] for b in res_ia.generations[0].message.content]  # type: ignore[index]
     assert "audio" in ia_types and "image" in ia_types and "video" in ia_types
     assert "file" in ia_types and "server_tool_call" in ia_types
@@ -1919,7 +1917,7 @@ def test_unary_multi_segment_ordering_parallel_sigs_and_server_step_boundary() -
             ],
         }
     )
-    for ov in (None, "interactions/v1"):
+    for ov in (None, "v1"):
         ai = _interaction_to_result(inter, output_version=ov).generations[0].message
         assert ai.additional_kwargs[_FUNCTION_CALL_THOUGHT_SIGNATURES_MAP_KEY] == {
             "fc_1": s1,
@@ -1966,7 +1964,7 @@ def test_unary_multi_segment_ordering_parallel_sigs_and_server_step_boundary() -
             ],
         }
     )
-    for ov in (None, "interactions/v1"):
+    for ov in (None, "v1"):
         ai_so = (
             _interaction_to_result(inter_sig_only, output_version=ov)
             .generations[0]
@@ -2525,7 +2523,7 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
                     }
                 ],
             },
-            output_version="interactions/v1",
+            output_version="v1",
         )
         .generations[0]
         .message
@@ -2702,7 +2700,7 @@ def test_server_tools_preserve_distinct_thought_signatures_and_segment_order() -
     gs_sig = base64.b64encode(b"gs-step-own-sig").decode("ascii")
 
     # 1) `[thought(s1), code_exec(sig=ce_sig), code_res, thought(s2), fc1]` lossless!
-    for ov in (None, "interactions/v1"):
+    for ov in (None, "v1"):
         ai_ce = (
             _interaction_to_result(
                 {
@@ -2752,7 +2750,7 @@ def test_server_tools_preserve_distinct_thought_signatures_and_segment_order() -
 
     # 2) `[thought(s1), mcp_call, mcp_result, thought(s2), fc1]` preserves s1 as thought
     # and never injects illegal `signature` onto MCPServerToolCallStepParam!
-    for ov in (None, "interactions/v1"):
+    for ov in (None, "v1"):
         ai_mcp = (
             _interaction_to_result(
                 {
@@ -2830,7 +2828,7 @@ def test_server_tools_preserve_distinct_thought_signatures_and_segment_order() -
                     },
                 ],
             },
-            output_version="interactions/v1",
+            output_version="v1",
         )
         .generations[0]
         .message
@@ -2858,7 +2856,7 @@ def test_server_tools_preserve_distinct_thought_signatures_and_segment_order() -
         res_step: dict[str, Any] = {"type": res_name, "call_id": "s1"}
         if res_name in ("url_context_result", "google_maps_result"):
             res_step["result"] = []
-        for ov_srv in (None, "interactions/v1"):
+        for ov_srv in (None, "v1"):
             ai_srv = (
                 _interaction_to_result(
                     {
@@ -2886,7 +2884,7 @@ def test_server_tools_preserve_distinct_thought_signatures_and_segment_order() -
                 [HumanMessage("q"), ai_srv, HumanMessage("follow")],
             ).create_kwargs["input"][1:-1]
             assert rep_srv[0] == {"type": "thought", "signature": s1}
-            if ov_srv == "interactions/v1":
+            if ov_srv == "v1":
                 assert rep_srv[1]["type"] == st_name
                 assert rep_srv[1]["signature"] == gs_sig
 
@@ -2925,7 +2923,7 @@ def test_tool_message_domain_json_dicts_and_unary_file_citations() -> None:
     }
     assert parsed_items[3]["author"] == "alice"
 
-    # Unary `file_citation` kept in `v0` `.content_blocks`, `v1`, & `interactions/v1`
+    # Unary `file_citation` kept in `v0` `.content_blocks` and `v1`
     fc_payload = {
         "id": "i_fcit",
         "status": "completed",
@@ -2956,12 +2954,7 @@ def test_tool_message_domain_json_dicts_and_unary_file_citations() -> None:
     msg_v1 = (
         _interaction_to_result(fc_payload, output_version="v1").generations[0].message
     )
-    msg_ia = (
-        _interaction_to_result(fc_payload, output_version="interactions/v1")
-        .generations[0]
-        .message
-    )
-    for blocks in (msg_v0.content_blocks, msg_v1.content_blocks, msg_ia.content_blocks):
+    for blocks in (msg_v0.content_blocks, msg_v1.content_blocks):
         anns = blocks[0].get("annotations")
         assert isinstance(anns, list) and len(anns) == 1
         assert anns[0]["url"] == "files/d1"
@@ -3082,7 +3075,7 @@ def test_deep_research_background_default_store_false_override_and_audio_rate() 
                     }
                 ],
             },
-            output_version="interactions/v1",
+            output_version="v1",
         )
         .generations[0]
         .message
@@ -3374,7 +3367,7 @@ async def test_manual_stateful_continuation_all_shapes_and_incomplete_token(
     """Manual `continuation_token` omits `input` across shapes; keeps `incomplete`."""
     # 1) Unary `_interaction_to_result` preserves `continuation_token` on BOTH
     # `requires_continuation` and `incomplete`, and omits it on `completed`.
-    for ov in (None, "v1", "interactions/v1"):
+    for ov in (None, "v1"):
         for status, expect_tok in (
             ("requires_continuation", "tok_req"),
             ("incomplete", "tok_inc"),
@@ -3749,7 +3742,8 @@ def test_mcp_server_allowed_tools_normalizes_through_real_sdk() -> None:
     model = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
         api_key=FAKE_KEY,
-        output_version="interactions/v1",
+        use_interactions_api=True,
+        output_version="v1",
         service_tier=ServiceTier.PRIORITY,
         client_args={"transport": httpx.MockTransport(handler)},
     )
@@ -3885,7 +3879,7 @@ def test_mcp_server_tool_result_list_outputs_replay_through_real_sdk() -> None:
         )
 
     img_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
-    output_versions: tuple[Any, ...] = (None, "v0", "v1", "interactions/v1")
+    output_versions: tuple[Any, ...] = (None, "v0", "v1")
 
     for ov in output_versions:
         llm_kwargs: dict[str, Any] = {

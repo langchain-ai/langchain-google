@@ -286,7 +286,7 @@ def assert_valid_event_stream(events: Sequence[Mapping[str, Any]]) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("output_version", [None, "v0", "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v0", "v1"])
 async def test_text_stream_sync_and_async_metadata_and_single_usage(
     output_version: str | None,
 ) -> None:
@@ -447,7 +447,7 @@ async def test_text_stream_sync_and_async_metadata_and_single_usage(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("output_version", [None, "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 def test_late_thought_signature_parallel_and_zero_arg_tools_and_replay(
     output_version: str | None,
 ) -> None:
@@ -725,7 +725,7 @@ def test_malformed_arguments_delta_routes_to_invalid_tool_calls() -> None:
 
 
 @pytest.mark.parametrize("post_hoc_annotation_step", [False, True])
-@pytest.mark.parametrize("output_version", [None, "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 def test_utf8_url_citation_streaming_same_and_posthoc_steps(
     post_hoc_annotation_step: bool, output_version: str | None
 ) -> None:
@@ -885,7 +885,7 @@ def test_utf8_url_citation_streaming_same_and_posthoc_steps(
     assert cit["cited_text"] == target  # type: ignore[typeddict-item]
     assert full_text[cit["start_index"] : cit["end_index"]] == target  # type: ignore[typeddict-item]
 
-    if output_version == "interactions/v1":
+    if output_version == "v1":
         # Google search server tool steps preserved & replayable!
         assert [b["type"] for b in full.content_blocks] == [
             "server_tool_call",
@@ -905,7 +905,7 @@ def test_utf8_url_citation_streaming_same_and_posthoc_steps(
         ]
 
 
-@pytest.mark.parametrize("output_version", [None, "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 def test_server_tools_media_audio_and_structured_output_streaming(
     output_version: str | None,
 ) -> None:
@@ -1121,7 +1121,7 @@ def test_server_tools_media_audio_and_structured_output_streaming(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("output_version", [None, "v0", "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v0", "v1"])
 async def test_stream_events_v3_sync_and_async_valid_protocol_and_replay(
     output_version: str | None,
 ) -> None:
@@ -1693,7 +1693,7 @@ def test_maps_url_context_file_search_late_id_and_translator_annotations() -> No
             }
         ),
     ]
-    llm, _, _, _ = _wired_llm(events, store=True, output_version="interactions/v1")
+    llm, _, _, _ = _wired_llm(events, store=True, output_version="v1")
     chunks = list(llm.stream("maps", response_format=SchemaOut))
     full = chunks[0]
     for c in chunks[1:]:
@@ -1758,7 +1758,7 @@ def test_maps_url_context_file_search_late_id_and_translator_annotations() -> No
         ],
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "interaction_id": "int_test",
         },
     )
     anns = msg.content_blocks[0]["annotations"]  # type: ignore[typeddict-item]
@@ -1782,12 +1782,14 @@ def test_compat_translator_without_core_private_refusal_helpers(
         content=[{"type": "text", "text": "Partial."}],
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "interaction_id": "int_test",
             "finish_reason": FinishReason.SAFETY,
             "finish_message": "Blocked for safety.",
         },
     )
-    assert blocked_ia.content_blocks == [
+    assert _compat_mod._translate_interactions_v1_message(
+        blocked_ia, is_chunk_streaming=False
+    ) == [
         {"type": "text", "text": "Partial."},
         {
             "type": "refusal",
@@ -1801,12 +1803,14 @@ def test_compat_translator_without_core_private_refusal_helpers(
         chunk_position="last",
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "interaction_id": "int_test",
             "finish_reason": "PROHIBITED_CONTENT",
             "prompt_feedback": {"block_reason": "BLOCKLIST"},
         },
     )
-    assert blocked_chunk.content_blocks == [
+    assert _compat_mod._translate_interactions_v1_message(
+        blocked_chunk, is_chunk_streaming=False
+    ) == [
         {
             "type": "refusal",
             "refusal": "",
@@ -1823,23 +1827,27 @@ def test_compat_translator_without_core_private_refusal_helpers(
         content=[{"type": "text", "text": "Ok."}],
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "interaction_id": "int_test",
             "finish_reason": "STOP",
             "prompt_feedback": {"block_reason": "BLOCKED_REASON_UNSPECIFIED"},
         },
     )
-    assert normal_ia.content_blocks == [{"type": "text", "text": "Ok."}]
+    assert _compat_mod._translate_interactions_v1_message(
+        normal_ia, is_chunk_streaming=False
+    ) == [{"type": "text", "text": "Ok."}]
 
     zero_block_ia = AIMessage(
         content="Fine.",
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "interaction_id": "int_test",
             "finish_reason": "STOP",
             "prompt_feedback": {"block_reason": 0},
         },
     )
-    assert zero_block_ia.content_blocks == [{"type": "text", "text": "Fine."}]
+    assert _compat_mod._translate_interactions_v1_message(
+        zero_block_ia, is_chunk_streaming=False
+    ) == [{"type": "text", "text": "Fine."}]
 
     existing_refusal = AIMessage(
         content=[
@@ -1851,12 +1859,14 @@ def test_compat_translator_without_core_private_refusal_helpers(
         ],
         response_metadata={
             "model_provider": "google_genai",
-            "output_version": "interactions/v1",
+            "interaction_id": "int_test",
             "finish_reason": "SAFETY",
             "finish_message": "Duplicate.",
         },
     )
-    assert existing_refusal.content_blocks == [
+    assert _compat_mod._translate_interactions_v1_message(
+        existing_refusal, is_chunk_streaming=False
+    ) == [
         {
             "type": "refusal",
             "refusal": "Already present.",
@@ -2014,7 +2024,7 @@ async def test_default_generate_content_streaming_tool_calls_zero_regression() -
         assert len(a_tc) == 1 and a_tc[0]["args"] == {"a": 1}
 
 
-@pytest.mark.parametrize("output_version", [None, "interactions/v1", "v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 async def test_multi_hop_automatic_continuation_audio_v3_and_interrupted_error(
     output_version: str | None,
     monkeypatch: pytest.MonkeyPatch,
@@ -2239,7 +2249,7 @@ async def test_multi_hop_automatic_continuation_audio_v3_and_interrupted_error(
     assert ce_info.value.__cause__ is mid_err
 
 
-@pytest.mark.parametrize("output_version", [None, "v1", "interactions/v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 def test_stream_and_v1_multi_segment_parity_persisted_blocks_and_server_boundary(
     output_version: str | None,
 ) -> None:
@@ -2251,7 +2261,7 @@ def test_stream_and_v1_multi_segment_parity_persisted_blocks_and_server_boundary
     s1 = base64.b64encode(b"sig-s1").decode("ascii")
     s2 = base64.b64encode(b"sig-s2").decode("ascii")
 
-    # 1) Unary & Stream parity + exact step order across v0, v1, interactions/v1
+    # 1) Unary & Stream parity + exact step order across v0 and v1
     steps_raw = [
         {
             "type": "thought",
@@ -2313,7 +2323,7 @@ def test_stream_and_v1_multi_segment_parity_persisted_blocks_and_server_boundary
         "arguments": '{"b": 2}',
     }
 
-    if output_version == "interactions/v1":
+    if output_version == "v1":
         assert [b["type"] for b in ai_stream.content if isinstance(b, Mapping)] == [
             "reasoning",
             "tool_call",
@@ -2773,7 +2783,7 @@ async def test_stream_ephemeral_http_cleanup_on_close_error_and_httpx2_timeout(
     await m.aclose()
 
 
-@pytest.mark.parametrize("output_version", [None, "v1", "interactions/v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 def test_stream_and_v1_server_tool_thought_signatures_round_trip(
     output_version: str | None,
 ) -> None:
@@ -2785,7 +2795,7 @@ def test_stream_and_v1_server_tool_thought_signatures_round_trip(
     ce_sig = base64.b64encode(b"ce-own-sig").decode("ascii")
     kw: dict[str, Any] = {"output_version": output_version} if output_version else {}
 
-    # 1) Unary `v1` + Stream (`None`, `v1`, `interactions/v1`) code_execution + fc
+    # 1) Unary `v1` + Stream (`None`, `v1`) code_execution + fc
     raw_steps = [
         {"type": "thought", "signature": s1},
         {
@@ -2938,7 +2948,7 @@ def test_stream_and_v1_server_tool_thought_signatures_round_trip(
     ]
 
 
-@pytest.mark.parametrize("output_version", [None, "v0", "v1", "interactions/v1"])
+@pytest.mark.parametrize("output_version", [None, "v0", "v1"])
 def test_mid_conversation_toggle_interactions_to_generate_content(
     output_version: str | None,
 ) -> None:
@@ -3071,7 +3081,7 @@ def test_mid_conversation_toggle_interactions_to_generate_content(
     assert parts_srv[-1].text == "done"
 
 
-@pytest.mark.parametrize("output_version", [None, "v1", "interactions/v1"])
+@pytest.mark.parametrize("output_version", [None, "v1"])
 def test_mixed_file_place_and_url_citations_unary_and_stream_parity(
     output_version: str | None,
 ) -> None:
@@ -3890,7 +3900,7 @@ def test_streamed_mcp_json_array_result_replays_cleanly_through_real_sdk() -> No
             },
         )
 
-    for ov in (None, "v1", "interactions/v1"):
+    for ov in (None, "v1"):
         kw: dict[str, Any] = {
             "model": MODEL_NAME,
             "api_key": FAKE_KEY,

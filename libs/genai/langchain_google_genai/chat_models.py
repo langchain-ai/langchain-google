@@ -2657,10 +2657,7 @@ def _convert_ai_message_content(
     provider_kind = _classify_model_provider(
         message.response_metadata.get("model_provider")
     )
-    is_v1_content = message.response_metadata.get("output_version") in (
-        "v1",
-        "interactions/v1",
-    )
+    is_v1_content = message.response_metadata.get("output_version") == "v1"
     if is_v1_content:
         content: list[Any] = _convert_from_v1_to_generativelanguage_v1beta(
             cast("list[types.ContentBlock]", message.content),
@@ -4628,7 +4625,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     """Whether to route requests through the Gemini Interactions API.
 
     If `None` (default), `ChatGoogleGenerativeAI` checks
-    `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API`, `output_version="interactions/v1"`, and
+    `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` (evaluated once at initialization) and
     auto-routes when Interactions-specific options (`use_previous_interaction_id`,
     `previous_interaction_id`, `continuation_token`, `automatic_continuation`, `agent`,
     `agent_config`, `background`, `environment`, `webhook_config`, `deep-research-*` /
@@ -5049,12 +5046,6 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         env_flag = getattr(self, "_env_use_interactions_api", None)
         if isinstance(env_flag, bool):
             return env_flag
-
-        if (
-            self.output_version == "interactions/v1"
-            or kwargs.get("output_version") == "interactions/v1"
-        ):
-            return True
 
         if (
             self.use_previous_interaction_id

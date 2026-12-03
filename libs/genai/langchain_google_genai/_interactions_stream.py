@@ -28,6 +28,7 @@ from pydantic import BaseModel
 from pydantic.v1 import BaseModel as BaseModelV1
 
 from langchain_google_genai._common import SafetySettingDict
+from langchain_google_genai._compat import _translate_interactions_v1_message
 from langchain_google_genai._function_utils import _ToolChoiceType
 from langchain_google_genai._interactions_request import (
     _aprepare_interactions_request,
@@ -172,7 +173,6 @@ class _StepSlot:
     thought_event_idx: int | None = None
     saw_args: bool = False
     raw_args_buf: str = ""
-    ia_v1_tc_emitted: bool = False
     # server tool tracking
     server_name: str = ""
     search_type: str | None = None
@@ -198,7 +198,6 @@ class _InteractionsStreamProcessor:
         self._model_name = target_name
         self._requested_store = requested_store
         self._output_version = output_version
-        self._is_ia_v1 = output_version == "interactions/v1"
         self._is_v1 = output_version == "v1"
         self._pydantic_schema = pydantic_schema
         self._previous_interaction_id = self._clean_id(previous_interaction_id)
@@ -272,8 +271,6 @@ class _InteractionsStreamProcessor:
             "model_provider": "google_genai",
             "interaction_id": None,
         }
-        if self._is_ia_v1:
-            meta["output_version"] = "interactions/v1"
 
         if include_header_meta or not self._emitted_model_name:
             if not self._emitted_model_name and self._model_name:
@@ -311,8 +308,15 @@ class _InteractionsStreamProcessor:
             chunk_position=chunk_position,
         )
         if self._is_v1:
+            v1_raw = _translate_interactions_v1_message(
+                msg,
+                is_chunk_streaming=msg.chunk_position != "last",
+                include_fallback_audio=not any(
+                    s.audio_block_emitted for s in self._slots.values()
+                ),
+            )
             v1_blocks: list[Any] = []
-            for vb in msg.content_blocks:
+            for vb in v1_raw:
                 if (
                     isinstance(vb, Mapping)
                     and "index" not in vb
@@ -351,7 +355,7 @@ class _InteractionsStreamProcessor:
             if self._pending_sig == attach_sig:
                 self._pending_sig = None
         slot.emitted_block = True
-        if self._is_ia_v1:
+        if self._is_v1:
             r_blk: dict[str, Any] = {
                 "type": "reasoning",
                 "reasoning": text,
@@ -371,7 +375,7 @@ class _InteractionsStreamProcessor:
 
     def _emit_signature_only_thought(self, sig: str, bidx: int) -> dict[str, Any]:
         """Build a summary-less signed thought block preceding a server tool step."""
-        if self._is_ia_v1:
+        if self._is_v1:
             return {
                 "type": "reasoning",
                 "reasoning": "",
@@ -467,7 +471,7 @@ class _InteractionsStreamProcessor:
                 t_blk["extras"] = {"signature": attached_sig}
                 slot.text_has_sig = True
             if cits:
-                if self._is_ia_v1 or self._is_v1:
+                if self._is_v1:
                     t_blk["annotations"] = cits
                 else:
                     file_cits = [
@@ -499,7 +503,7 @@ class _InteractionsStreamProcessor:
                     slot.img_block_idx = self._alloc_block_idx()
                 first = not slot.img_header_emitted
                 slot.img_header_emitted = True
-                if self._is_ia_v1:
+                if self._is_v1:
                     ia_img: dict[str, Any] = {
                         "type": "image",
                         "base64": str(img_b64),
@@ -522,7 +526,7 @@ class _InteractionsStreamProcessor:
                     blocks.append(v0_img)
             elif img_uri:
                 uidx = self._alloc_block_idx()
-                if self._is_ia_v1:
+                if self._is_v1:
                     ia_u: dict[str, Any] = {
                         "type": "image",
                         "url": str(img_uri),
@@ -595,7 +599,7 @@ class _InteractionsStreamProcessor:
                 blocks.append(vb)
             elif d_uri:
                 uidx_v = self._alloc_block_idx()
-                if self._is_ia_v1:
+                if self._is_v1:
                     blocks.append(
                         {
                             "type": blk_t,
@@ -696,7 +700,7 @@ class _InteractionsStreamProcessor:
             code = str(slot.arguments.get("code") or "")
             lang = str(slot.arguments.get("language") or "python")
             bidx = self._alloc_block_idx()
-            if self._is_ia_v1:
+            if self._is_v1:
                 stc_ce: dict[str, Any] = {
                     "type": "server_tool_call",
                     "name": "code_interpreter",
@@ -723,7 +727,7 @@ class _InteractionsStreamProcessor:
             out_ce = str(slot.result or "")
             outcome = 2 if slot.is_error else 1
             bidx = self._alloc_block_idx()
-            if self._is_ia_v1:
+            if self._is_v1:
                 str_ce: dict[str, Any] = {
                     "type": "server_tool_result",
                     "tool_call_id": slot.call_id,
@@ -756,7 +760,7 @@ class _InteractionsStreamProcessor:
             for q in queries:
                 if isinstance(q, str) and q not in self._web_search_queries:
                     self._web_search_queries.append(q)
-            if not self._is_ia_v1:
+            if not self._is_v1:
                 return None
             gs_blk: dict[str, Any] = {
                 "type": "server_tool_call",
@@ -774,7 +778,7 @@ class _InteractionsStreamProcessor:
 
         if stype == "google_search_result":
             self._saw_grounding_step = True
-            if not self._is_ia_v1:
+            if not self._is_v1:
                 return None
             gs_res = _dump_plain(slot.result or [])
             gsr_blk: dict[str, Any] = {
@@ -793,7 +797,7 @@ class _InteractionsStreamProcessor:
             if stype == "google_maps_call":
                 self._saw_grounding_step = True
             if not (
-                self._is_ia_v1 or stype in ("processing_call", "mcp_server_tool_call")
+                self._is_v1 or stype in ("processing_call", "mcp_server_tool_call")
             ):
                 return None
             call_name = (
@@ -838,8 +842,7 @@ class _InteractionsStreamProcessor:
                             self._grounding_chunks.append({"maps": m_c})
 
             if not (
-                self._is_ia_v1
-                or stype in ("processing_result", "mcp_server_tool_result")
+                self._is_v1 or stype in ("processing_result", "mcp_server_tool_result")
             ):
                 return None
             res_dumped = _dump_plain(raw_r) if raw_r is not None else {}
@@ -863,7 +866,7 @@ class _InteractionsStreamProcessor:
         return None
 
     def _finalize_slot(self, slot: _StepSlot) -> list[ChatGenerationChunk]:
-        """Flush buffered 0-arg tool calls, inline `ia/v1` tools, or server/audio."""
+        """Flush buffered 0-arg tool calls or pending server/audio blocks."""
         chunks: list[ChatGenerationChunk] = []
         if slot.kind == "function_call":
             if not slot.saw_args:
@@ -878,29 +881,6 @@ class _InteractionsStreamProcessor:
                         ]
                     )
                 )
-            if self._is_ia_v1 and not slot.ia_v1_tc_emitted:
-                slot.ia_v1_tc_emitted = True
-                try:
-                    loaded_fc = json.loads(slot.raw_args_buf or "{}")
-                except json.JSONDecodeError:
-                    loaded_fc = None
-                if isinstance(loaded_fc, Mapping):
-                    clean_fc = _convert_integer_like_floats(dict(loaded_fc))
-                    bidx_fc = (
-                        slot.reserved_idx
-                        if slot.reserved_idx is not None
-                        else self._alloc_block_idx()
-                    )
-                    tc_blk: dict[str, Any] = {
-                        "type": "tool_call",
-                        "id": slot.call_id,
-                        "name": slot.name,
-                        "args": clean_fc,
-                        "index": bidx_fc,
-                    }
-                    if slot.signature:
-                        tc_blk["extras"] = {"signature": slot.signature}
-                    chunks.append(self._make_chunk(content=[tc_blk]))
             return chunks
 
         if slot.kind == "server_tool" and not slot.emitted_block:
@@ -914,7 +894,7 @@ class _InteractionsStreamProcessor:
             and (slot.audio_b64_parts or slot.audio_uri)
         ):
             slot.audio_block_emitted = True
-            if self._is_ia_v1:
+            if self._is_v1:
                 ia_aud: dict[str, Any] = {
                     "type": "audio",
                     "mime_type": slot.audio_mime,
@@ -1098,9 +1078,7 @@ class _InteractionsStreamProcessor:
                         )
                         if tb is not None:
                             init_blocks.append(tb)
-                    elif (
-                        s_t == "image" and self._is_ia_v1 and _get_field(s_item, "data")
-                    ):
+                    elif s_t == "image" and self._is_v1 and _get_field(s_item, "data"):
                         init_blocks.append(
                             {
                                 "type": "image",
@@ -1150,7 +1128,7 @@ class _InteractionsStreamProcessor:
                 fc_slot = _StepSlot(
                     kind="function_call",
                     step_type="function_call",
-                    reserved_idx=self._alloc_block_idx() if self._is_ia_v1 else None,
+                    reserved_idx=None,
                     emitted_block=True,
                     signature=enclosing_sig,
                     tc_index=tc_i,
@@ -1219,7 +1197,7 @@ class _InteractionsStreamProcessor:
                 )
                 emit_cits = (
                     cits
-                    if (self._is_ia_v1 or self._is_v1)
+                    if (self._is_v1)
                     else [
                         cit
                         for cit in cits
@@ -1262,11 +1240,7 @@ class _InteractionsStreamProcessor:
                         slot, str(_get_field(d_content, "text") or "")
                     )
                     return [self._make_chunk(content=[tb])] if tb is not None else []
-                if (
-                    c_type == "image"
-                    and self._is_ia_v1
-                    and _get_field(d_content, "data")
-                ):
+                if c_type == "image" and self._is_v1 and _get_field(d_content, "data"):
                     return [
                         self._make_chunk(
                             content=[
@@ -1316,7 +1290,7 @@ class _InteractionsStreamProcessor:
                             "extras": {"signature": sig},
                             "index": slot.reserved_idx,
                         }
-                        if self._is_ia_v1
+                        if self._is_v1
                         else {
                             "type": "thinking",
                             "thinking": "",
@@ -1715,7 +1689,7 @@ class _InteractionsStreamProcessor:
             interaction,
             model_name=self._model_name,
             requested_store=self._requested_store,
-            output_version="interactions/v1" if self._is_ia_v1 else None,
+            output_version="v1" if self._is_v1 else None,
             pydantic_schema=self._pydantic_schema,
             previous_interaction_id=self._previous_interaction_id,
         )
@@ -1792,17 +1766,6 @@ class _InteractionsStreamProcessor:
                     ]
                 )
             )
-            if self._is_ia_v1 and fc_args is not None:
-                tc_b: dict[str, Any] = {
-                    "type": "tool_call",
-                    "id": fc_id,
-                    "name": fname,
-                    "args": fc_args,
-                    "index": self._alloc_block_idx(),
-                }
-                if isinstance(fc_sig, str) and fc_sig:
-                    tc_b["extras"] = {"signature": fc_sig}
-                flushed.append(self._make_chunk(content=[tc_b]))
 
         polled_gm = polled_msg.response_metadata.get("grounding_metadata")
         if isinstance(polled_gm, Mapping) and not self._grounding_chunks:
@@ -1835,7 +1798,10 @@ def _result_to_stream_chunk(result: ChatResult) -> ChatGenerationChunk:
         for item in content:
             if isinstance(item, Mapping):
                 copied = dict(item)
-                if "index" not in copied and copied.get("type") != "tool_call":
+                if "index" not in copied and copied.get("type") not in (
+                    "tool_call",
+                    "invalid_tool_call",
+                ):
                     copied["index"] = next_idx
                     next_idx += 1
                 indexed_list.append(copied)
