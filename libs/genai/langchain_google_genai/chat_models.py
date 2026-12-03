@@ -722,6 +722,31 @@ _INTERACTIONS_SERVER_TOOL_TYPES = frozenset(
 _INTERACTIONS_AUTO_MODEL_PREFIXES = ("deep-research-", "antigravity-")
 """Normalized model/agent prefixes that require the Interactions API."""
 
+_INTERACTIONS_ENV_VAR = "LANGCHAIN_GOOGLE_USE_INTERACTIONS_API"
+_INTERACTIONS_ENV_TRUTHY = frozenset({"1", "true", "yes"})
+_INTERACTIONS_ENV_FALSY = frozenset({"0", "false", "no"})
+
+
+def _parse_use_interactions_api_env() -> bool | None:
+    """Parse `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` into a bool or `None`."""
+    raw = os.environ.get(_INTERACTIONS_ENV_VAR)
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized:
+        return None
+    if normalized in _INTERACTIONS_ENV_TRUTHY:
+        return True
+    if normalized in _INTERACTIONS_ENV_FALSY:
+        return False
+    msg = (
+        f"Invalid {_INTERACTIONS_ENV_VAR} value {raw!r}. "
+        "Accepted values are '1', 'true', 'yes', '0', 'false', 'no', "
+        "or empty/unset."
+    )
+    raise ValueError(msg)
+
+
 _CONTEXT_OVERFLOW_PHRASES = (
     "exceeds the maximum number of tokens allowed",
     "token limit",
@@ -4480,6 +4505,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     """
 
     _client_cleanup: _ClientCleanup = PrivateAttr()
+    _env_use_interactions_api: bool | None = PrivateAttr(default=None)
 
     stop: list[str] | None = Field(default=None, alias="stop_sequences")
     """Stop sequences for the model."""
@@ -4811,6 +4837,13 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             msg = "polling_interval must be positive"
             raise ValueError(msg)
 
+        if self.use_interactions_api is None and not isinstance(
+            self.model_kwargs.get("use_interactions_api"), bool
+        ):
+            self._env_use_interactions_api = _parse_use_interactions_api_env()
+        else:
+            self._env_use_interactions_api = None
+
         additional_headers = self.additional_headers or {}
         self.default_metadata = tuple(additional_headers.items())
 
@@ -5013,13 +5046,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         if isinstance(self.use_interactions_api, bool):
             return self.use_interactions_api
 
-        env_val = os.environ.get("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API")
-        if env_val is not None:
-            normalized_env = env_val.strip().lower()
-            if normalized_env in {"1", "true", "yes"}:
-                return True
-            if normalized_env in {"0", "false", "no"}:
-                return False
+        env_flag = getattr(self, "_env_use_interactions_api", None)
+        if isinstance(env_flag, bool):
+            return env_flag
 
         if (
             self.output_version == "interactions/v1"
@@ -5144,6 +5173,9 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         """Get invocation parameters with sensitive MCP headers redacted."""
         params = super()._get_invocation_params(stop=stop, **kwargs)
         params.pop("_structured_output_schema", None)
+        params["api_endpoint"] = (
+            "interactions" if self._use_interactions_api(kwargs) else "generate_content"
+        )
         if "tools" in params:
             params["tools"] = _redact_mcp_tools(params["tools"])
         model_kw = params.get("model_kwargs")

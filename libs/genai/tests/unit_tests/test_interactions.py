@@ -153,9 +153,17 @@ def test_use_interactions_api_priority_cascade(
     )
     assert llm_ov._use_interactions_api({}) is True
 
-    # Priority 3: env var overrides output_version and auto-routing
+    # Priority 3: env var (evaluated at construction) overrides output_version and
+    # auto-routing
     monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "FALSE")
-    assert llm_ov._use_interactions_api({}) is False
+    llm_ov_env_false = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=FAKE_API_KEY,
+        output_version="interactions/v1",
+    )
+    assert llm_ov_env_false._use_interactions_api({}) is False
+    # Existing instance captured unset env at init and is unaffected by later mutation
+    assert llm_ov._use_interactions_api({}) is True
     llm_prev = ChatGoogleGenerativeAI(
         model=MODEL_NAME,
         google_api_key=FAKE_API_KEY,
@@ -165,7 +173,11 @@ def test_use_interactions_api_priority_cascade(
 
     for truthy in ("1", "true", "YES", " True "):
         monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", truthy)
-        assert llm._use_interactions_api({}) is True
+        llm_env_true = ChatGoogleGenerativeAI(
+            model=MODEL_NAME, google_api_key=FAKE_API_KEY
+        )
+        assert llm_env_true.use_interactions_api is None
+        assert llm_env_true._use_interactions_api({}) is True
 
     # Priority 2: self.use_interactions_api overrides env var
     llm_explicit_false = ChatGoogleGenerativeAI(
@@ -1360,3 +1372,104 @@ def test_generate_content_handles_file_data_and_skips_non_code_server_results() 
     assert all(p.code_execution_result is None for p in mcp_parts)
     assert [p.text for p in mcp_parts] == ["done"]
     assert ai_ia_v1.response_metadata["output_version"] == "interactions/v1"
+
+
+def test_interactions_env_var_init_capture_validation_and_tracing_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` at init and trace endpoint."""
+    # 1) Captured once at construction; later setenv/delenv does not alter instance
+    monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "true")
+    llm_true = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm_true.use_interactions_api is None
+    assert llm_true._use_interactions_api({}) is True
+
+    monkeypatch.delenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", raising=False)
+    assert llm_true._use_interactions_api({}) is True
+
+    llm_unset = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm_unset._use_interactions_api({}) is False
+    monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "1")
+    assert llm_unset._use_interactions_api({}) is False
+
+    # 2) Blank/whitespace values are treated as unset (auto-routing still works)
+    for blank in ("", "   ", "\t\n"):
+        monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", blank)
+        llm_blank = ChatGoogleGenerativeAI(
+            model=MODEL_NAME, google_api_key=FAKE_API_KEY
+        )
+        assert llm_blank._use_interactions_api({}) is False
+        assert llm_blank._use_interactions_api({"background": True}) is True
+
+    # 3) Falsy values override auto-routing
+    for falsy in ("0", "false", "NO", " False "):
+        monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", falsy)
+        llm_falsy = ChatGoogleGenerativeAI(
+            model=MODEL_NAME,
+            google_api_key=FAKE_API_KEY,
+            use_previous_interaction_id=True,
+        )
+        assert llm_falsy._use_interactions_api({}) is False
+
+    # 4) Invalid non-empty values raise ValueError at construction
+    for bad in ("maybe", "2", "on", "off", "yup"):
+        monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", bad)
+        with pytest.raises(
+            ValueError, match="Invalid LANGCHAIN_GOOGLE_USE_INTERACTIONS_API"
+        ):
+            ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+
+    # 5) Explicit use_interactions_api / model_kwargs wins over env var (even invalid)
+    monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "maybe")
+    llm_exp_false = ChatGoogleGenerativeAI(
+        model=MODEL_NAME, google_api_key=FAKE_API_KEY, use_interactions_api=False
+    )
+    llm_exp_true = ChatGoogleGenerativeAI(
+        model=MODEL_NAME, google_api_key=FAKE_API_KEY, use_interactions_api=True
+    )
+    assert llm_exp_false._use_interactions_api({}) is False
+    assert llm_exp_true._use_interactions_api({}) is True
+    with pytest.warns(UserWarning, match="use_interactions_api"):
+        llm_mk_true = ChatGoogleGenerativeAI(
+            model=MODEL_NAME,
+            google_api_key=FAKE_API_KEY,
+            model_kwargs={"use_interactions_api": True},
+        )
+    assert llm_mk_true._use_interactions_api({}) is True
+
+    # 6) model_construct works safely without validate_environment
+    constructed = ChatGoogleGenerativeAI.model_construct(
+        model=MODEL_NAME,
+        use_interactions_api=None,
+        model_kwargs={},
+        use_previous_interaction_id=False,
+        agent=None,
+        agent_config=None,
+        background=None,
+        environment=None,
+        output_version=None,
+    )
+    assert constructed._use_interactions_api({}) is False
+
+    # 7) _get_invocation_params reports accurate api_endpoint including overrides
+    monkeypatch.delenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", raising=False)
+    llm_default = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm_default._get_invocation_params()["api_endpoint"] == "generate_content"
+    assert (
+        llm_default._get_invocation_params(use_interactions_api=True)["api_endpoint"]
+        == "interactions"
+    )
+    assert (
+        llm_default._get_invocation_params(background=True)["api_endpoint"]
+        == "interactions"
+    )
+    assert llm_exp_true._get_invocation_params()["api_endpoint"] == "interactions"
+    assert (
+        llm_exp_true._get_invocation_params(use_interactions_api=False)["api_endpoint"]
+        == "generate_content"
+    )
+    assert llm_true._get_invocation_params()["api_endpoint"] == "interactions"
+    assert (
+        llm_true._get_invocation_params(use_interactions_api=False)["api_endpoint"]
+        == "generate_content"
+    )

@@ -266,7 +266,8 @@ def test_env_var_routing_and_per_call_fallback(
 
     # Env var false overridden per-call back to Interactions API (with store=True)
     monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "false")
-    res_int2 = llm.invoke(
+    llm_off = ChatGoogleGenerativeAI(model=_FLASH_MODEL, timeout=90, **backend_config)
+    res_int2 = llm_off.invoke(
         "Reply with the single word ZING.", use_interactions_api=True, store=True
     )
     assert res_int2.response_metadata.get("interaction_id")
