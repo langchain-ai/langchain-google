@@ -9168,6 +9168,33 @@ def test_cache_read_above_prompt_dropped() -> None:
     assert usage["input_token_details"]["cache_read"] == 0
 
 
+def test_initial_prompt_token_count_from_first_hop() -> None:
+    """Long decode sums usage across hops; the first hop's prompt count is kept."""
+    usage_metadata = GenerateContentResponseUsageMetadata(
+        prompt_token_count=2_380_000,
+        candidates_token_count=375_000,
+        total_token_count=2_755_000,
+    )
+    usage_metadata._initial_prompt_token_count = 232
+    response = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(role="model", parts=[Part(text="ok")]),
+                finish_reason=FinishReason.STOP,
+            )
+        ],
+        usage_metadata=usage_metadata,
+    )
+
+    result = _response_to_result(response).generations[0]
+
+    assert result.generation_info is not None
+    assert result.generation_info["initial_prompt_token_count"] == 232
+    assert isinstance(result.message, AIMessage)
+    assert result.message.usage_metadata is not None
+    assert result.message.usage_metadata["input_tokens"] == 2_380_000
+
+
 def test_stream_cache_read_above_prompt_dropped() -> None:
     """Summed streaming chunks don't carry a cached count above the prompt."""
     chunks = [
