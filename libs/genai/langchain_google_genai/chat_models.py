@@ -4683,37 +4683,62 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     """Whether to route requests through the Gemini Interactions API.
 
     If `None` (default), `ChatGoogleGenerativeAI` checks
-    `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` (evaluated once at initialization) and
-    auto-routes when Interactions-specific options (`use_previous_interaction_id`,
-    `previous_interaction_id`, `continuation_token`, `automatic_continuation`, `agent`,
-    `agent_config`, `background`, `environment`, `webhook_config`, `deep-research-*` /
-    `antigravity-*` models, or `file_search` / `mcp_server` / `retrieval` server tools)
-    are active.
+    `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` once at construction (accepting
+    `'1'`/`'true'`/`'yes'` or `'0'`/`'false'`/`'no'`, ignoring unset/blank values, and
+    raising `ValueError` on any other value unless `use_interactions_api` is explicitly
+    set) and auto-routes when Interactions-specific options
+    (`use_previous_interaction_id`, `previous_interaction_id`, `continuation_token`,
+    `automatic_continuation`, `agent`, `agent_config`, `background`, `environment`,
+    `webhook_config`, `deep-research-*` / `antigravity-*` models, or `file_search` /
+    `mcp_server` / `retrieval` server tools) are active. `output_version` and
+    `LC_OUTPUT_VERSION` never trigger Interactions API routing.
 
     !!! warning "Beta feature"
 
         The Gemini Interactions API is currently in public beta (`v1beta` / `v1beta1`)
         and its wire schema and preview capabilities may evolve across releases.
+        Retries of `interactions.create` are not idempotent when `store=True` (each
+        retried attempt may persist a separate Interaction object), and cancelling a
+        local stream or background poll does not cancel the remote run — call
+        `client.interactions.cancel(interaction_id)` explicitly to stop server-side
+        execution.
     """
 
     use_previous_interaction_id: bool = False
     """Whether to chain stateful multi-turn sessions via `previous_interaction_id`.
 
-    When `True`, enables server-side interaction storage (`store=True`) unless
-    explicitly overridden and sends only messages following the most recent stored
-    Google `AIMessage` alongside `previous_interaction_id`.
+    When `True`, opts into server-side Interaction-object storage (`store=True`) unless
+    explicit `store=False` is set (explicit `store=False` remains authoritative and
+    disables automatic chaining). Sends only messages following the most recent
+    matching stored Google `AIMessage` alongside `previous_interaction_id`.
+
+    Each stored response records a compact per-turn prefix fingerprint and backend
+    scope (`backend`, Vertex `project`/`location`, and custom `base_url`) in
+    `AIMessage.additional_kwargs["__gemini_interaction_state__"]`. On subsequent turns,
+    edited, deleted, trimmed, or summarized histories and backend/project/location
+    changes are detected automatically: mid-conversation edits re-root onto the latest
+    matching earlier turn, and if no stored turn matches, a `UserWarning` is emitted
+    and the full local history is sent with `previous_interaction_id=None`.
 
     !!! warning "Beta feature"
 
         Stateful session chaining relies on the Gemini Interactions API (`store=True`).
+        Retries of `interactions.create` are not idempotent when `store=True`, and an
+        expired or deleted `previous_interaction_id` fails fast rather than silently
+        replaying full history.
     """
 
     store: bool | None = None
-    """Whether the Interactions API should persist the interaction server-side.
+    """Whether the Interactions API should persist the Interaction object server-side.
 
     When `None`, defaults to `True` if stateful chaining, `background=True`, or `agent`
-    execution is active, and `False` otherwise for zero data retention parity with
-    `generateContent`.
+    execution is active, and `False` otherwise. Setting `store=False` opts out of
+    server-side Interaction-object storage for the request (see
+    <https://ai.google.dev/gemini-api/docs/interactions#data-storage-retention>); it is
+    not an unconditional zero-data-retention guarantee across all Google products or
+    account tiers.
+
+    Note that retries of `interactions.create` are not idempotent when `store=True`.
     """
 
     service_tier: Literal["flex", "standard", "priority"] | ServiceTier | str | None = (
@@ -4756,7 +4781,14 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     """
 
     background: bool | None = None
-    """Whether to run the interaction asynchronously in the background."""
+    """Whether to run the interaction asynchronously in the background.
+
+    Requires server-side Interaction-object storage (`store=True`; rejected when
+    `store=False`). Retries of `interactions.create` are not idempotent when
+    `store=True`. Cancelling or timing out a local stream or background poll loop does
+    not cancel the remote interaction; call
+    `client.interactions.cancel(interaction_id)` explicitly to cancel server-side work.
+    """
 
     polling_interval: float | None = None
     """Seconds between `interactions.get` polls for background runs (`2.0` default)."""
