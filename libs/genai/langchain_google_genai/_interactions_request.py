@@ -83,6 +83,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_INTERACTIONS_TIMEOUT_S = 600.0
 _DEFAULT_POLLING_INTERVAL_S = 2.0
+_MAX_EXTERNAL_MEDIA_BYTES = 50 * 1024 * 1024  # 50 MiB
 _SKIP_THOUGHT_SIGNATURE_B64 = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
 
 _AUDIO_FORMAT_MAP: dict[str, str] = {
@@ -641,8 +642,30 @@ def _extract_inbound_media_url(part: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _validate_media_response(url: str, resp: Any) -> tuple[str, str | None]:
-    """Validate redirect schemes + HTTP status and encode fetched media bytes."""
+def _media_size_limit_error(url: str, *, byte_count: int | None = None) -> ValueError:
+    """Build an actionable error when an external media download exceeds the cap."""
+    limit_mib = _MAX_EXTERNAL_MEDIA_BYTES / (1024 * 1024)
+    limit_label = (
+        f"{int(limit_mib)} MiB"
+        if limit_mib.is_integer()
+        else f"{_MAX_EXTERNAL_MEDIA_BYTES} bytes"
+    )
+    size_detail = (
+        f" ({byte_count} bytes exceeds {limit_label} limit)"
+        if byte_count is not None
+        else f" (exceeds {limit_label} limit)"
+    )
+    msg = (
+        f"External media URL '{url}' is too large{size_detail}. "
+        "Inline HTTP(S) media downloads are capped at 50 MiB; for larger media, "
+        "upload with the Gemini Files API (`client.files.upload`) or pass a "
+        "`gs://` URI on Vertex AI."
+    )
+    return ValueError(msg)
+
+
+def _validate_media_response_headers(url: str, resp: Any) -> str | None:
+    """Validate redirect schemes, HTTP status, and optional `Content-Length` header."""
     for hop in getattr(resp, "history", None) or ():
         hop_url = getattr(hop, "url", None)
         if hop_url is not None:
@@ -667,9 +690,32 @@ def _validate_media_response(url: str, resp: Any) -> tuple[str, str | None]:
             msg = f"Disallowed redirect media URL scheme '{resp_scheme}'."
             raise ValueError(msg)
     resp.raise_for_status()
-    return _finalize_fetched_media_bytes(
-        url, resp.content, resp.headers.get("Content-Type")
-    )
+    headers = getattr(resp, "headers", None)
+    if headers is None:
+        return None
+    raw_cl = headers.get("Content-Length")
+    if raw_cl is None:
+        raw_cl = headers.get("content-length")
+    if raw_cl is not None:
+        try:
+            content_length = int(str(raw_cl).strip())
+        except ValueError:
+            content_length = None
+        if content_length is not None and content_length > _MAX_EXTERNAL_MEDIA_BYTES:
+            raise _media_size_limit_error(url, byte_count=content_length)
+    content_type = headers.get("Content-Type")
+    if content_type is None:
+        content_type = headers.get("content-type")
+    return content_type if isinstance(content_type, str) else None
+
+
+def _validate_media_response(url: str, resp: Any) -> tuple[str, str | None]:
+    """Validate redirect schemes, HTTP status, size cap, and encode media bytes."""
+    content_type = _validate_media_response_headers(url, resp)
+    content = resp.content
+    if len(content) > _MAX_EXTERNAL_MEDIA_BYTES:
+        raise _media_size_limit_error(url, byte_count=len(content))
+    return _finalize_fetched_media_bytes(url, content, content_type)
 
 
 _MEDIA_FETCH_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (
@@ -697,6 +743,19 @@ def _fetch_with_sync_client(
     if enforce_follow_redirects:
         get_kwargs["follow_redirects"] = True
     try:
+        if callable(getattr(client, "stream", None)):
+            with client.stream("GET", target_url, **get_kwargs) as resp:
+                content_type = _validate_media_response_headers(target_url, resp)
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    if not chunk:
+                        continue
+                    if len(buf) + len(chunk) > _MAX_EXTERNAL_MEDIA_BYTES:
+                        raise _media_size_limit_error(
+                            target_url, byte_count=len(buf) + len(chunk)
+                        )
+                    buf.extend(chunk)
+            return _finalize_fetched_media_bytes(target_url, bytes(buf), content_type)
         resp = client.get(target_url, **get_kwargs)
     except _MEDIA_FETCH_TIMEOUT_ERRORS as exc:
         msg_to = f"Timed out fetching external media URL '{url}': {exc}"
@@ -752,6 +811,21 @@ async def _afetch_external_url(
     if enforce_follow_redirects:
         get_kwargs["follow_redirects"] = True
     try:
+        if callable(getattr(client, "stream", None)):
+            async with client.stream("GET", target_url, **get_kwargs) as resp:
+                content_type = _validate_media_response_headers(target_url, resp)
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    if len(buf) + len(chunk) > _MAX_EXTERNAL_MEDIA_BYTES:
+                        raise _media_size_limit_error(
+                            target_url, byte_count=len(buf) + len(chunk)
+                        )
+                    buf.extend(chunk)
+            return url, _finalize_fetched_media_bytes(
+                target_url, bytes(buf), content_type
+            )
         resp = await client.get(target_url, **get_kwargs)
     except _MEDIA_FETCH_TIMEOUT_ERRORS as exc:
         msg_to = f"Timed out fetching external media URL '{url}': {exc}"

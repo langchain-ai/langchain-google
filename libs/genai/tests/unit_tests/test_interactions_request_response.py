@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import json
 import warnings
+from collections.abc import AsyncIterator, Iterator
 from typing import Annotated, Any, Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -634,9 +636,13 @@ def test_multimodal_formats_urls_gcs_and_local_file_security(
     monkeypatch.setenv("LANGCHAIN_TESTS_USER_AGENT", "LC-Test-Agent/1.0")
     seen_sync_calls: list[tuple[str, dict[str, Any], Any]] = []
 
-    def _fake_sync_get(self_c: httpx2.Client, url: str, **kw: Any) -> httpx2.Response:
+    @contextlib.contextmanager
+    def _fake_sync_stream(
+        self_c: httpx2.Client, method: str, url: str, **kw: Any
+    ) -> Iterator[httpx2.Response]:
+        assert method == "GET"
         seen_sync_calls.append((url, kw, self_c.timeout))
-        return httpx2.Response(
+        yield httpx2.Response(
             200,
             content=b"\x89PNG\r\n\x1a\n\x00",
             headers={"Content-Type": "image/png"},
@@ -645,7 +651,7 @@ def test_multimodal_formats_urls_gcs_and_local_file_security(
 
     with (
         patch("requests.get", side_effect=AssertionError("requests.get must not run")),
-        patch.object(httpx2.Client, "get", _fake_sync_get),
+        patch.object(httpx2.Client, "stream", _fake_sync_stream),
     ):
         _, s_http = _messages_to_interaction_steps(
             [HumanMessage([{"type": "image", "url": "https://example.com/a.png"}])],
@@ -2175,9 +2181,13 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
     monkeypatch.delenv("LANGCHAIN_TESTS_USER_AGENT", raising=False)
     seen_ext_calls: list[tuple[str, dict[str, Any], Any]] = []
 
-    def _fake_ext_get(self_c: httpx2.Client, url: str, **kw: Any) -> httpx2.Response:
+    @contextlib.contextmanager
+    def _fake_ext_stream(
+        self_c: httpx2.Client, method: str, url: str, **kw: Any
+    ) -> Iterator[httpx2.Response]:
+        assert method == "GET"
         seen_ext_calls.append((url, kw, self_c.timeout))
-        return httpx2.Response(
+        yield httpx2.Response(
             200,
             content=b"not-magic-bytes",
             headers={"Content-Type": "application/pdf; charset=binary"},
@@ -2186,7 +2196,7 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
 
     with (
         patch("requests.get", side_effect=AssertionError("requests.get must not run")),
-        patch.object(httpx2.Client, "get", _fake_ext_get),
+        patch.object(httpx2.Client, "stream", _fake_ext_stream),
     ):
         _, s_ext = _messages_to_interaction_steps(
             [HumanMessage([{"type": "file", "url": "https://cdn.example.com/blob"}])],
@@ -2214,8 +2224,12 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
     async_ic = Mock()
     async_ic.create = AsyncMock(return_value=done_ia)
 
-    async def _fake_async_get(self_client: Any, url: str, **kw: Any) -> httpx2.Response:
-        return httpx2.Response(
+    @contextlib.asynccontextmanager
+    async def _fake_async_stream(
+        self_client: Any, method: str, url: str, **kw: Any
+    ) -> AsyncIterator[httpx2.Response]:
+        assert method == "GET"
+        yield httpx2.Response(
             200,
             content=b"\x89PNG\r\n\x1a\n\x00",
             headers={"Content-Type": "image/png"},
@@ -2228,7 +2242,7 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
             "requests.get",
             side_effect=AssertionError("Blocking requests.get called in async!"),
         ),
-        patch.object(httpx2.AsyncClient, "get", _fake_async_get),
+        patch.object(httpx2.AsyncClient, "stream", _fake_async_stream),
         patch.object(type(aio_c), "interactions", async_ic, create=True),
     ):
         a_out = await llm.ainvoke(
@@ -4940,3 +4954,200 @@ def test_interactions_thinking_budget_zero_gemini_25_flash_reroute() -> None:
         "thinking_level": "low",
         "thinking_summaries": "none",
     }
+
+
+async def test_external_media_url_streaming_byte_cap_and_midstream_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sync & async external media fetches stream with a strict byte cap."""
+    from langchain_google_genai import _interactions_request as ir
+    from langchain_google_genai._image_utils import ImageBytesLoader
+
+    assert ir._MAX_EXTERNAL_MEDIA_BYTES == 50 * 1024 * 1024
+    monkeypatch.setattr(ir, "_MAX_EXTERNAL_MEDIA_BYTES", 1024)
+    loader = ImageBytesLoader()
+    url = "https://cdn.example.com/large.bin"
+
+    class _CountingSyncStream(httpx2.SyncByteStream):
+        def __init__(
+            self, chunks: list[bytes], *, raise_timeout_after: int | None = None
+        ) -> None:
+            self._chunks = chunks
+            self._raise_timeout_after = raise_timeout_after
+            self.yielded = 0
+
+        def __iter__(self) -> Iterator[bytes]:
+            for idx, chunk in enumerate(self._chunks):
+                if self._raise_timeout_after == idx:
+                    msg = "mid-stream read timeout"
+                    raise httpx2.ReadTimeout(msg)
+                self.yielded += 1
+                yield chunk
+
+    class _CountingAsyncStream(httpx2.AsyncByteStream):
+        def __init__(
+            self, chunks: list[bytes], *, raise_timeout_after: int | None = None
+        ) -> None:
+            self._chunks = chunks
+            self._raise_timeout_after = raise_timeout_after
+            self.yielded = 0
+
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            for idx, chunk in enumerate(self._chunks):
+                if self._raise_timeout_after == idx:
+                    msg = "mid-stream async read timeout"
+                    raise httpx2.ReadTimeout(msg)
+                self.yielded += 1
+                yield chunk
+
+    # 1) Content-Length > cap is rejected immediately without reading body chunks
+    cl_sync_stream = _CountingSyncStream([b"x" * 64, b"y" * 64])
+    with httpx2.Client(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Length": "1025", "Content-Type": "image/png"},
+                stream=cl_sync_stream,
+                request=req,
+            )
+        )
+    ) as sc:
+        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
+            ir._fetch_with_sync_client(url, sc, loader)
+    assert cl_sync_stream.yielded == 0
+
+    cl_async_stream = _CountingAsyncStream([b"x" * 64, b"y" * 64])
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Length": "1025", "Content-Type": "image/png"},
+                stream=cl_async_stream,
+                request=req,
+            )
+        )
+    ) as ac:
+        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
+            await ir._afetch_external_url(url, ac, loader)
+    assert cl_async_stream.yielded == 0
+
+    # 2) Chunked response without Content-Length aborts mid-stream once cap is exceeded
+    sync_chunks = [b"a" * 400, b"b" * 400, b"c" * 400, b"d" * 400, b"e" * 400]
+    chunk_sync_stream = _CountingSyncStream(sync_chunks)
+    with httpx2.Client(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Type": "application/octet-stream"},
+                stream=chunk_sync_stream,
+                request=req,
+            )
+        )
+    ) as sc:
+        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
+            ir._fetch_with_sync_client(url, sc, loader)
+    assert chunk_sync_stream.yielded == 3
+
+    chunk_async_stream = _CountingAsyncStream(sync_chunks)
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Type": "application/octet-stream"},
+                stream=chunk_async_stream,
+                request=req,
+            )
+        )
+    ) as ac:
+        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
+            await ir._afetch_external_url(url, ac, loader)
+    assert chunk_async_stream.yielded == 3
+
+    # 3) Response exactly equal to limit succeeds (sync & async)
+    exact_payload = b"z" * 1024
+    with httpx2.Client(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Length": "1024", "Content-Type": "image/png"},
+                stream=_CountingSyncStream([b"z" * 512, b"z" * 512]),
+                request=req,
+            )
+        )
+    ) as sc:
+        b64_sync, mime_sync = ir._fetch_with_sync_client(url, sc, loader)
+    assert base64.b64decode(b64_sync) == exact_payload
+    assert mime_sync == "image/png"
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Length": "1024", "Content-Type": "image/png"},
+                stream=_CountingAsyncStream([b"z" * 512, b"z" * 512]),
+                request=req,
+            )
+        )
+    ) as ac:
+        got_url, (b64_async, mime_async) = await ir._afetch_external_url(
+            url, ac, loader
+        )
+    assert got_url == url
+    assert base64.b64decode(b64_async) == exact_payload
+    assert mime_async == "image/png"
+
+    # 4) Mid-stream read timeout converts cleanly to GoogleTimeoutError (sync & async)
+    with httpx2.Client(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Type": "image/png"},
+                stream=_CountingSyncStream(
+                    [b"ok" * 10, b"never"], raise_timeout_after=1
+                ),
+                request=req,
+            )
+        )
+    ) as sc:
+        with pytest.raises(GoogleTimeoutError, match="Timed out fetching"):
+            ir._fetch_with_sync_client(url, sc, loader)
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(
+                200,
+                headers={"Content-Type": "image/png"},
+                stream=_CountingAsyncStream(
+                    [b"ok" * 10, b"never"], raise_timeout_after=1
+                ),
+                request=req,
+            )
+        )
+    ) as ac:
+        with pytest.raises(GoogleTimeoutError, match="Timed out fetching"):
+            await ir._afetch_external_url(url, ac, loader)
+
+    # 5) Legacy custom mock client without `.stream` falls back and still caps size
+    class _GetOnlySyncClient:
+        def get(self, target_url: str, **_: Any) -> Any:
+            return httpx2.Response(
+                200,
+                content=b"m" * 1025,
+                headers={"Content-Type": "image/png"},
+                request=httpx2.Request("GET", target_url),
+            )
+
+    with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
+        ir._fetch_with_sync_client(url, _GetOnlySyncClient(), loader)
+
+    class _GetOnlyAsyncClient:
+        async def get(self, target_url: str, **_: Any) -> Any:
+            return httpx2.Response(
+                200,
+                content=b"m" * 1025,
+                headers={"Content-Type": "image/png"},
+                request=httpx2.Request("GET", target_url),
+            )
+
+    with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
+        await ir._afetch_external_url(url, _GetOnlyAsyncClient(), loader)

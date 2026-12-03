@@ -2593,8 +2593,12 @@ async def test_echoed_input_interleaved_media_poll_timeout_and_citations() -> No
     assert async_m.get.call_args.kwargs["timeout"] >= 1.0
 
     # Async `astream` external URL fetching uses `httpx2.AsyncClient`, never `requests`
-    async def _fake_aget(self_c: Any, url: str, **_: Any) -> httpx2.Response:
-        return httpx2.Response(
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def _fake_astream(self_c: Any, method: str, url: str, **_: Any) -> Any:
+        assert method == "GET"
+        yield httpx2.Response(
             200,
             content=b"\x89PNG\r\n\x1a\n\x00",
             headers={"Content-Type": "image/png"},
@@ -2604,7 +2608,7 @@ async def test_echoed_input_interleaved_media_poll_timeout_and_citations() -> No
     llm_au, fake_au, _, _ = _wired_llm(events[7:])
     with (
         patch("requests.get", side_effect=AssertionError("Sync requests.get used!")),
-        patch.object(httpx2.AsyncClient, "get", _fake_aget),
+        patch.object(httpx2.AsyncClient, "stream", _fake_astream),
     ):
         au_out = [
             c
