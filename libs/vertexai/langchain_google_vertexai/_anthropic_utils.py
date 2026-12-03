@@ -136,6 +136,17 @@ def _get_cache_control(message: BaseMessage) -> dict[str, Any] | None:
     )
 
 
+def _is_from_other_provider(message: BaseMessage) -> bool:
+    """Whether an AI message was written by a provider other than Anthropic.
+
+    A missing `model_provider` counts as Anthropic, because messages produced by
+    `ChatAnthropicVertex` itself do not set it.
+    """
+    return isinstance(message, AIMessage) and message.response_metadata.get(
+        "model_provider"
+    ) not in (None, "anthropic")
+
+
 def _format_text_content(text: str) -> dict[str, str | dict[str, Any]]:
     """Format text content."""
     content: dict[str, str | dict[str, Any]] = {"type": "text", "text": text}
@@ -179,6 +190,18 @@ def _format_message_anthropic(
                 if "type" not in block:
                     msg = "Dict content block must have a type key"
                     raise ValueError(msg)
+
+                # Thinking blocks written by another provider (e.g. Gemini, after
+                # a fallback) carry signatures Anthropic cannot verify.
+                if block["type"] in (
+                    "thinking",
+                    "redacted_thinking",
+                ) and _is_from_other_provider(message):
+                    continue
+
+                # The Messages API has no refusal input block.
+                if block["type"] == "refusal":
+                    continue
 
                 new_block = {}
 
