@@ -790,8 +790,43 @@ def _interactions_error_response_json(
     }
 
 
+_EXPIRED_INTERACTION_PHRASES = (
+    "not found",
+    "not_found",
+    "expired",
+    "deleted",
+    "previous_interaction",
+    "does not exist",
+    "unknown interaction",
+)
+
+
+def _format_previous_interaction_hint(
+    previous_interaction_id: str | None,
+    detail_text: str,
+    *,
+    status_code: int | None,
+) -> str:
+    """Return diagnostic context when a stateful `previous_interaction_id` fails."""
+    if not previous_interaction_id:
+        return ""
+    lowered = detail_text.lower()
+    if status_code == 404 or (
+        status_code == 400
+        and any(phrase in lowered for phrase in _EXPIRED_INTERACTION_PHRASES)
+    ):
+        return (
+            f" (previous_interaction_id='{previous_interaction_id}' may have expired, "
+            "been deleted, or belong to a different project/location/backend)"
+        )
+    return ""
+
+
 def _handle_interactions_error(
-    exc: BaseException, model_name: str = "unknown"
+    exc: BaseException,
+    model_name: str = "unknown",
+    *,
+    previous_interaction_id: str | None = None,
 ) -> NoReturn:
     """Classify and raise a LangChain model error from an Interactions API exception.
 
@@ -840,7 +875,11 @@ def _handle_interactions_error(
             raise GoogleConnectionError(msg) from exc
         if cause is not None:
             try:
-                _handle_interactions_error(cause, model_name=model_name)
+                _handle_interactions_error(
+                    cause,
+                    model_name=model_name,
+                    previous_interaction_id=previous_interaction_id,
+                )
             except (
                 ChatGoogleGenerativeAIError,
                 GoogleContextOverflowError,
@@ -883,7 +922,10 @@ def _handle_interactions_error(
         if status_code_client == 408:
             msg = f"Timeout calling model '{model_name}' (408): {exc}"
             raise GoogleTimeoutError(msg) from exc
-        msg = f"Error calling model '{model_name}' ({exc.status}): {exc}"
+        hint = _format_previous_interaction_hint(
+            previous_interaction_id, str(exc), status_code=status_code_client
+        )
+        msg = f"Error calling model '{model_name}' ({exc.status}): {exc}{hint}"
         if error_type := _CLIENT_ERROR_TYPES.get(status_code_client):
             raise error_type(msg) from exc
         if status_code_client == 422:
@@ -922,7 +964,10 @@ def _handle_interactions_error(
         exc, (_InteractionsBadRequestError, _InteractionsUnprocessableEntityError)
     ) or status_code in (400, 422):
         code_4xx = status_code if status_code is not None else 400
-        msg = f"Error calling model '{model_name}' ({code_4xx}): {exc}"
+        hint_4xx = _format_previous_interaction_hint(
+            previous_interaction_id, combined_text, status_code=code_4xx
+        )
+        msg = f"Error calling model '{model_name}' ({code_4xx}): {exc}{hint_4xx}"
         raise GoogleInvalidRequestError(msg) from exc
 
     if isinstance(exc, _InteractionsAuthenticationError) or status_code == 401:
@@ -934,7 +979,10 @@ def _handle_interactions_error(
         raise GooglePermissionDeniedError(msg) from exc
 
     if isinstance(exc, _InteractionsNotFoundError) or status_code == 404:
-        msg = f"Error calling model '{model_name}' (404): {exc}"
+        hint_404 = _format_previous_interaction_hint(
+            previous_interaction_id, combined_text, status_code=404
+        )
+        msg = f"Error calling model '{model_name}' (404): {exc}{hint_404}"
         raise GoogleModelNotFoundError(msg) from exc
 
     if status_code == 408:
@@ -1292,6 +1340,7 @@ def _call_with_interactions_retry(
     model_name: str,
     max_retries: int | None,
     run_manager: CallbackManagerForLLMRun | None = None,
+    previous_interaction_id: str | None = None,
     **call_kwargs: Any,
 ) -> Any:
     """Invoke a sync Interactions SDK method with retry and error classification."""
@@ -1310,7 +1359,11 @@ def _call_with_interactions_retry(
     try:
         return _invoke()
     except _INTERACTIONS_CATCHABLE_ERRORS as exc:
-        _handle_interactions_error(exc, model_name=model_name)
+        _handle_interactions_error(
+            exc,
+            model_name=model_name,
+            previous_interaction_id=previous_interaction_id,
+        )
 
 
 async def _acall_with_interactions_retry(
@@ -1319,6 +1372,7 @@ async def _acall_with_interactions_retry(
     model_name: str,
     max_retries: int | None,
     run_manager: AsyncCallbackManagerForLLMRun | None = None,
+    previous_interaction_id: str | None = None,
     **call_kwargs: Any,
 ) -> Any:
     """Invoke an async Interactions SDK method with retry and error classification."""
@@ -1337,7 +1391,11 @@ async def _acall_with_interactions_retry(
     try:
         return await _ainvoke()
     except _INTERACTIONS_CATCHABLE_ERRORS as exc:
-        _handle_interactions_error(exc, model_name=model_name)
+        _handle_interactions_error(
+            exc,
+            model_name=model_name,
+            previous_interaction_id=previous_interaction_id,
+        )
 
 
 def _redact_mcp_tools(tools: Any) -> Any:

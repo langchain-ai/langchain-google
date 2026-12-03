@@ -34,7 +34,9 @@ from langchain_google_genai._common import SafetySettingDict
 from langchain_google_genai._compat import _translate_interactions_v1_message
 from langchain_google_genai._function_utils import _ToolChoiceType
 from langchain_google_genai._interactions_request import (
+    _INTERACTION_STATE_KEY,
     _aprepare_interactions_request,
+    _compute_interaction_prefix_hash,
     _normalize_signature_b64,
     _prepare_interactions_request,
 )
@@ -53,6 +55,7 @@ from langchain_google_genai.chat_models import (
     _call_with_interactions_retry,
     _convert_integer_like_floats,
     _finish_reason_fields,
+    _format_previous_interaction_hint,
     _get_scoped_interactions_client,
     _is_context_overflow_text,
     _is_gemini_3_or_later,
@@ -149,6 +152,7 @@ def _raise_classified_interactions_error(
     *,
     status: str = "failed",
     err_detail: str = "",
+    previous_interaction_id: str | None = None,
 ) -> NoReturn:
     """Raise a classified LangChain model exception from status/SSE error codes."""
     if _is_context_overflow_text(summary):
@@ -176,7 +180,11 @@ def _raise_classified_interactions_error(
             "422",
         )
     ):
-        raise GoogleInvalidRequestError(summary)
+        hint_400 = _format_previous_interaction_hint(
+            previous_interaction_id, f"{summary} {err_detail}", status_code=400
+        )
+        msg_400 = f"{summary}{hint_400}"
+        raise GoogleInvalidRequestError(msg_400)
     if any(
         tok in joined_codes
         for tok in ("unauthenticated", "unauthorized", "authentication", "401")
@@ -185,7 +193,11 @@ def _raise_classified_interactions_error(
     if any(tok in joined_codes for tok in ("permission_denied", "forbidden", "403")):
         raise GooglePermissionDeniedError(summary)
     if any(tok in joined_codes for tok in ("not_found", "404")):
-        raise GoogleModelNotFoundError(summary)
+        hint_404 = _format_previous_interaction_hint(
+            previous_interaction_id, f"{summary} {err_detail}", status_code=404
+        )
+        msg_404 = f"{summary}{hint_404}"
+        raise GoogleModelNotFoundError(msg_404)
     if any(
         tok in joined_codes
         for tok in (
@@ -290,7 +302,12 @@ def _raise_classified_interactions_error(
     )
 
 
-def _raise_for_interaction_status(interaction: Any, model_name: str) -> NoReturn:
+def _raise_for_interaction_status(
+    interaction: Any,
+    model_name: str,
+    *,
+    previous_interaction_id: str | None = None,
+) -> NoReturn:
     """Raise a classified LangChain model error for `failed`/`cancelled` status."""
     status = str(_get_field(interaction, "status") or "failed")
     iid = _get_field(interaction, "id") or "<stateless>"
@@ -301,7 +318,11 @@ def _raise_for_interaction_status(interaction: Any, model_name: str) -> NoReturn
         else f"Interaction '{iid}' on model '{model_name}' {status}."
     )
     _raise_classified_interactions_error(
-        codes, summary, status=status, err_detail=err_detail
+        codes,
+        summary,
+        status=status,
+        err_detail=err_detail,
+        previous_interaction_id=previous_interaction_id,
     )
 
 
@@ -634,6 +655,9 @@ def _interaction_to_result(
     output_version: str | None = None,
     pydantic_schema: type | None = None,
     previous_interaction_id: str | None = None,
+    prefix_messages: Sequence[BaseMessage] | None = None,
+    interaction_scope: Mapping[str, str | None] | None = None,
+    include_system_in_hash: bool = False,
 ) -> ChatResult:
     """Convert a completed `Interaction` into a LangChain `ChatResult`."""
     eff_model = str(
@@ -644,7 +668,11 @@ def _interaction_to_result(
     )
     status = _get_field(interaction, "status")
     if status in ("failed", "cancelled"):
-        _raise_for_interaction_status(interaction, eff_model or "unknown")
+        _raise_for_interaction_status(
+            interaction,
+            eff_model or "unknown",
+            previous_interaction_id=previous_interaction_id,
+        )
 
     is_v1 = output_version == "v1"
     steps = _slice_output_steps(_get_field(interaction, "steps") or [])
@@ -1264,6 +1292,26 @@ def _interaction_to_result(
                 "response_metadata": response_metadata_v1,
             }
         )
+    if (
+        bool(requested_store and clean_iid)
+        and prefix_messages is not None
+        and interaction_scope is not None
+    ):
+        state_entry = {
+            "prefix_hash": _compute_interaction_prefix_hash(
+                [*prefix_messages, ai_message],
+                include_system=include_system_in_hash,
+            ),
+            "scope": dict(interaction_scope),
+        }
+        ai_message = ai_message.model_copy(
+            update={
+                "additional_kwargs": {
+                    **ai_message.additional_kwargs,
+                    _INTERACTION_STATE_KEY: state_entry,
+                }
+            }
+        )
     return ChatResult(
         generations=[
             ChatGeneration(message=ai_message, generation_info=generation_info)
@@ -1322,7 +1370,9 @@ def generate_interactions(
                 or prep.target_name
                 or "unknown"
             )
-            _raise_for_interaction_status(created, eff_name)
+            _raise_for_interaction_status(
+                created, eff_name, previous_interaction_id=prep.previous_interaction_id
+            )
         return created
 
     try:
@@ -1331,6 +1381,7 @@ def generate_interactions(
             model_name=prep.target_name,
             max_retries=prep.max_retries,
             run_manager=run_manager,
+            previous_interaction_id=prep.previous_interaction_id,
         )
 
         if prep.poll and _get_field(interaction, "status") in _NON_TERMINAL_STATUSES:
@@ -1391,6 +1442,9 @@ def generate_interactions(
         output_version=prep.output_version,
         pydantic_schema=prep.pydantic_schema,
         previous_interaction_id=prep.previous_interaction_id,
+        prefix_messages=prep.prefix_messages,
+        interaction_scope=prep.interaction_scope,
+        include_system_in_hash=prep.include_system_in_hash,
     )
 
 
@@ -1444,7 +1498,9 @@ async def agenerate_interactions(
                 or prep.target_name
                 or "unknown"
             )
-            _raise_for_interaction_status(created, eff_name)
+            _raise_for_interaction_status(
+                created, eff_name, previous_interaction_id=prep.previous_interaction_id
+            )
         return created
 
     try:
@@ -1453,6 +1509,7 @@ async def agenerate_interactions(
             model_name=prep.target_name,
             max_retries=prep.max_retries,
             run_manager=run_manager,
+            previous_interaction_id=prep.previous_interaction_id,
         )
 
         if prep.poll and _get_field(interaction, "status") in _NON_TERMINAL_STATUSES:
@@ -1513,6 +1570,9 @@ async def agenerate_interactions(
         output_version=prep.output_version,
         pydantic_schema=prep.pydantic_schema,
         previous_interaction_id=prep.previous_interaction_id,
+        prefix_messages=prep.prefix_messages,
+        interaction_scope=prep.interaction_scope,
+        include_system_in_hash=prep.include_system_in_hash,
     )
 
 

@@ -5145,3 +5145,339 @@ async def test_external_media_url_streaming_byte_cap_and_midstream_timeout(
 
     with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
         await ir._afetch_external_url(url, _GetOnlyAsyncClient(), loader)
+
+
+async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() -> None:
+    """Prefix hashes & scope metadata protect automatic `previous_interaction_id`."""
+    from google.genai._gaos.lib.compat_errors import BadRequestError, NotFoundError
+    from langchain_core.load import dumpd, load
+    from langchain_core.messages import AIMessageChunk
+
+    from langchain_google_genai._interactions_request import (
+        _INTERACTION_STATE_KEY,
+        _compute_interaction_prefix_hash,
+    )
+    from langchain_google_genai.chat_models import GoogleModelNotFoundError
+
+    turn_counter = 0
+    seen_calls: list[dict[str, Any]] = []
+
+    def _fake_create(**kwargs: Any) -> dict[str, Any]:
+        nonlocal turn_counter
+        seen_calls.append(copy.deepcopy(kwargs))
+        if kwargs.get("stream"):
+            turn_counter += 1
+            tid = f"int_s{turn_counter}"
+            return iter(  # type: ignore[return-value]
+                [
+                    {
+                        "event_type": "interaction.created",
+                        "interaction": {
+                            "id": tid,
+                            "status": "in_progress",
+                            "model": MODEL_NAME,
+                        },
+                    },
+                    {
+                        "event_type": "step.start",
+                        "index": 0,
+                        "step": {"type": "model_output"},
+                    },
+                    {
+                        "event_type": "step.delta",
+                        "index": 0,
+                        "delta": {"type": "text", "text": "reply-"},
+                    },
+                    {
+                        "event_type": "step.delta",
+                        "index": 0,
+                        "delta": {"type": "text", "text": f"{turn_counter}"},
+                    },
+                    {"event_type": "step.stop", "index": 0},
+                    {
+                        "event_type": "interaction.completed",
+                        "interaction": {
+                            "id": tid,
+                            "status": "completed",
+                            "model": MODEL_NAME,
+                        },
+                    },
+                ]
+            )
+        turn_counter += 1
+        return {
+            "id": f"int_{turn_counter}",
+            "model": MODEL_NAME,
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": f"reply-{turn_counter}"}],
+                }
+            ],
+        }
+
+    async def _fake_acreate(**kwargs: Any) -> Any:
+        res = _fake_create(**kwargs)
+        if kwargs.get("stream"):
+
+            async def _agen() -> AsyncIterator[Any]:
+                for ev in res:
+                    yield ev
+
+            return _agen()
+        return res
+
+    sync_ia = Mock(create=Mock(side_effect=_fake_create))
+    async_ia = Mock(create=AsyncMock(side_effect=_fake_acreate))
+    llm = _llm(use_previous_interaction_id=True)
+
+    with (
+        patch.object(type(llm.client), "interactions", sync_ia, create=True),
+        patch.object(type(llm.async_client), "interactions", async_ia, create=True),
+    ):
+        # 1) Normal multi-turn append (unary): int_1 -> int_2 -> int_3
+        h1 = HumanMessage("Turn 1")
+        ai1 = llm.invoke([h1])
+        assert ai1.response_metadata["interaction_id"] == "int_1"
+        state1 = ai1.additional_kwargs[_INTERACTION_STATE_KEY]
+        assert len(state1["prefix_hash"]) == 32
+        assert state1["scope"] == {"backend": "google_ai"}
+        assert "previous_interaction_id" not in seen_calls[-1]
+
+        # Stateless store=False does NOT attach __gemini_interaction_state__
+        ai_stateless = llm.invoke([h1], store=False)
+        assert _INTERACTION_STATE_KEY not in ai_stateless.additional_kwargs
+
+        h2 = HumanMessage("Turn 2")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ai2 = llm.invoke([h1, ai1, h2])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_1"
+        assert len(seen_calls[-1]["input"]) == 1
+        assert ai2.response_metadata["interaction_id"] == "int_3"
+
+        h3 = HumanMessage("Turn 3")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([h1, ai1, h2, ai2, h3])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_3"
+        assert len(seen_calls[-1]["input"]) == 1
+
+        # 2) Dynamic SystemMessage update between turns does NOT break chaining
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([SystemMessage("Prompt v2"), h1, ai1, h2, ai2, h3])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_3"
+        assert seen_calls[-1]["system_instruction"] == "Prompt v2"
+
+        # 3) LangGraph checkpoint restore & branching off Turn 1 (zero shared state)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([h1, ai1, HumanMessage("Branch A")])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_1"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([h1, ai1, HumanMessage("Branch B")])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_1"
+
+        # 4) Mid-conversation edit skips ai2 & cleanly re-roots onto ai1 (int_1)
+        h2_edited = HumanMessage("Turn 2 EDITED")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([h1, ai1, h2_edited, ai2, h3])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_1"
+        assert len(seen_calls[-1]["input"]) == 3
+        assert seen_calls[-1]["input"][0]["content"][0]["text"] == "Turn 2 EDITED"
+
+        # 5) Head edit / trimming / summarization warns and starts fresh chain
+        summary = HumanMessage("Summary of earlier chat")
+        with pytest.warns(UserWarning, match="Skipping stored previous_interaction_id"):
+            _ = llm.invoke([summary, ai2, h3])
+        assert "previous_interaction_id" not in seen_calls[-1]
+        assert seen_calls[-1]["store"] is True
+        assert len(seen_calls[-1]["input"]) == 3
+
+        # Async pre-slice must NOT emit duplicate warnings (exactly 1 warning!)
+        with warnings.catch_warnings(record=True) as async_warns:
+            warnings.simplefilter("always")
+            _ = await llm.ainvoke([HumanMessage("H1 edited"), ai1, h2])
+        matching_w = [
+            w
+            for w in async_warns
+            if "Skipping stored previous_interaction_id" in str(w.message)
+        ]
+        assert len(matching_w) == 1
+        assert "previous_interaction_id" not in seen_calls[-1]
+
+        # 6) Streamed sum(chunks) hashes identically to unary and chains cleanly
+        stream_chunks = list(llm.stream([h1]))
+        stream_full: AIMessageChunk = stream_chunks[0]
+        for ch in stream_chunks[1:]:
+            stream_full = stream_full + ch
+        s_iid = stream_full.response_metadata["interaction_id"]
+        assert s_iid.startswith("int_s")
+        assert _INTERACTION_STATE_KEY in stream_full.additional_kwargs
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([h1, stream_full, HumanMessage("After stream")])
+        assert seen_calls[-1]["previous_interaction_id"] == s_iid
+        assert len(seen_calls[-1]["input"]) == 1
+
+        # Verify streamed AIMessageChunk hash equals equivalent plain unary AIMessage
+        unary_equiv = AIMessage(stream_full.text)
+        assert _compute_interaction_prefix_hash([h1, stream_full]) == (
+            _compute_interaction_prefix_hash([h1, unary_equiv])
+        )
+
+        # Async astream also attaches hash and chains cleanly
+        a_chunks = [c async for c in llm.astream([h1, stream_full, h2])]
+        assert seen_calls[-1]["previous_interaction_id"] == s_iid
+        a_full: AIMessageChunk = a_chunks[0]
+        for ac in a_chunks[1:]:
+            a_full = a_full + ac
+        a_iid = a_full.response_metadata["interaction_id"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = await llm.ainvoke([h1, stream_full, h2, a_full, h3])
+        assert seen_calls[-1]["previous_interaction_id"] == a_iid
+
+        # 7) output_version="v1" + dumpd/load round-trip preserves state & chains
+        llm_v1 = _llm(use_previous_interaction_id=True, output_version="v1")
+        with patch.object(type(llm_v1.client), "interactions", sync_ia, create=True):
+            ai_v1 = llm_v1.invoke([h1])
+            assert ai_v1.response_metadata["output_version"] == "v1"
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                restored_v1 = load(dumpd(ai_v1), allowed_objects="messages")
+            assert _INTERACTION_STATE_KEY in restored_v1.additional_kwargs
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                _ = llm_v1.invoke([h1, restored_v1, h2])
+            assert (
+                seen_calls[-1]["previous_interaction_id"]
+                == ai_v1.response_metadata["interaction_id"]
+            )
+
+        # 8) convert_system_message_to_human=True includes SystemMessage in hash
+        llm_sys = _llm(
+            use_previous_interaction_id=True, convert_system_message_to_human=True
+        )
+        with patch.object(type(llm_sys.client), "interactions", sync_ia, create=True):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                ai_sys = llm_sys.invoke([SystemMessage("Rule A"), h1])
+                warnings.simplefilter("error", UserWarning)
+                _ = llm_sys.invoke([SystemMessage("Rule A"), h1, ai_sys, h2])
+            assert (
+                seen_calls[-1]["previous_interaction_id"]
+                == ai_sys.response_metadata["interaction_id"]
+            )
+            with (
+                warnings.catch_warnings(),
+                pytest.warns(UserWarning, match="edited, trimmed, or summarized"),
+            ):
+                warnings.simplefilter("ignore", DeprecationWarning)
+                _ = llm_sys.invoke([SystemMessage("Rule B"), h1, ai_sys, h2])
+            assert "previous_interaction_id" not in seen_calls[-1]
+
+        # 9) Legacy stored native AIMessage without metadata stays backwards-compatible
+        legacy_ai = AIMessage(
+            "old reply",
+            response_metadata={
+                "model_provider": "google_genai",
+                "interaction_id": "int_legacy",
+                "stored": True,
+            },
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _ = llm.invoke([HumanMessage("anything"), legacy_ai, h2])
+        assert seen_calls[-1]["previous_interaction_id"] == "int_legacy"
+
+    # 10) Scope checks: switching backend / project / location / base_url skips IDs
+    llm_vtx_a = _llm(
+        use_previous_interaction_id=True,
+        vertexai=True,
+        project="proj-a",
+        location="us-central1",
+    )
+    llm_vtx_b = _llm(
+        use_previous_interaction_id=True,
+        vertexai=True,
+        project="proj-b",
+        location="us-central1",
+    )
+    llm_vtx_eu = _llm(
+        use_previous_interaction_id=True,
+        vertexai=True,
+        project="proj-a",
+        location="europe-west4",
+    )
+    llm_custom_url = _llm(
+        use_previous_interaction_id=True,
+        base_url="https://proxy.example.com",
+    )
+    with pytest.warns(UserWarning, match="scope does not match"):
+        prep_cross_be = _prepare_interactions_request(llm_vtx_a, [h1, ai1, h2])
+    assert "previous_interaction_id" not in prep_cross_be.create_kwargs
+
+    with pytest.warns(UserWarning, match="scope does not match"):
+        prep_custom_bu = _prepare_interactions_request(llm_custom_url, [h1, ai1, h2])
+    assert "previous_interaction_id" not in prep_custom_bu.create_kwargs
+
+    with patch.object(type(llm_vtx_a.client), "interactions", sync_ia, create=True):
+        ai_vtx = llm_vtx_a.invoke([h1])
+    assert ai_vtx.additional_kwargs[_INTERACTION_STATE_KEY]["scope"] == {
+        "backend": "vertexai",
+        "project": "proj-a",
+        "location": "us-central1",
+    }
+    with pytest.warns(UserWarning, match="scope does not match"):
+        prep_diff_proj = _prepare_interactions_request(llm_vtx_b, [h1, ai_vtx, h2])
+    assert "previous_interaction_id" not in prep_diff_proj.create_kwargs
+
+    with pytest.warns(UserWarning, match="scope does not match"):
+        prep_diff_loc = _prepare_interactions_request(llm_vtx_eu, [h1, ai_vtx, h2])
+    assert "previous_interaction_id" not in prep_diff_loc.create_kwargs
+
+    # 11) Expired/deleted interaction (404 & 400 not_found) fails fast w/ context
+    err_404_resp = httpx.Response(
+        404, request=httpx.Request("POST", "https://generativelanguage.googleapis.com")
+    )
+    err_404_mock = Mock(
+        create=Mock(
+            side_effect=NotFoundError(
+                "Interaction not found", response=err_404_resp, body=None
+            )
+        )
+    )
+    with (
+        patch.object(type(llm.client), "interactions", err_404_mock, create=True),
+        pytest.raises(
+            GoogleModelNotFoundError,
+            match=r"previous_interaction_id='int_1'.*expired.*deleted",
+        ),
+    ):
+        llm.invoke([h1, ai1, h2])
+    assert err_404_mock.create.call_count == 1  # No silent retry or replay!
+
+    err_400_resp = httpx.Response(
+        400, request=httpx.Request("POST", "https://generativelanguage.googleapis.com")
+    )
+    err_400_mock = Mock(
+        create=Mock(
+            side_effect=BadRequestError(
+                "previous_interaction_id expired", response=err_400_resp, body=None
+            )
+        )
+    )
+    with (
+        patch.object(type(llm.client), "interactions", err_400_mock, create=True),
+        pytest.raises(
+            GoogleInvalidRequestError,
+            match=r"previous_interaction_id='int_1'.*expired.*deleted",
+        ),
+    ):
+        llm.invoke([h1, ai1, h2])
+    assert err_400_mock.create.call_count == 1  # No silent retry or replay!

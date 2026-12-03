@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import enum
+import hashlib
 import inspect
 import json
 import logging
@@ -84,6 +86,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_INTERACTIONS_TIMEOUT_S = 600.0
 _DEFAULT_POLLING_INTERVAL_S = 2.0
 _MAX_EXTERNAL_MEDIA_BYTES = 50 * 1024 * 1024  # 50 MiB
+_INTERACTION_STATE_KEY = "__gemini_interaction_state__"
 _SKIP_THOUGHT_SIGNATURE_B64 = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
 
 _AUDIO_FORMAT_MAP: dict[str, str] = {
@@ -149,6 +152,9 @@ class _InteractionsPreparedRequest:
     async_client_args_override: dict[str, Any] | None = None
     httpx_client_override: Any = None
     httpx_async_client_override: Any = None
+    prefix_messages: list[BaseMessage] | None = None
+    interaction_scope: dict[str, str | None] | None = None
+    include_system_in_hash: bool = False
 
 
 def _strip_model_prefix(raw_model: str) -> str:
@@ -301,6 +307,205 @@ def _clean_continuation_token(raw_token: Any) -> str | None:
     return cleaned or None
 
 
+def _canonicalize_hash_value(val: Any, *, strip_index: bool = False) -> Any:
+    """Convert nested message fields into deterministic JSON-serializable values."""
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if isinstance(val, (bytes, bytearray)):
+        return {"__bytes__": base64.b64encode(bytes(val)).decode("ascii")}
+    if isinstance(val, os.PathLike):
+        return {"__path__": os.fspath(val)}
+    if isinstance(val, enum.Enum):
+        return _canonicalize_hash_value(val.value)
+    if isinstance(val, Mapping):
+        return {
+            str(k): _canonicalize_hash_value(v, strip_index=False)
+            for k, v in sorted(val.items(), key=lambda kv: str(kv[0]))
+            if not (strip_index and k == "index")
+        }
+    if isinstance(val, (list, tuple)):
+        return [_canonicalize_hash_value(item, strip_index=False) for item in val]
+    model_dump = getattr(val, "model_dump", None)
+    if callable(model_dump):
+        try:
+            return _canonicalize_hash_value(model_dump(mode="json"))
+        except Exception:
+            return repr(val)
+    return repr(val)
+
+
+def _canonicalize_message_content(content: Any) -> list[Any]:
+    """Normalize string/list message content and strip streaming `index` keys."""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}] if content else []
+    if isinstance(content, list):
+        out: list[Any] = []
+        for item in content:
+            if isinstance(item, str):
+                out.append({"type": "text", "text": item})
+            elif isinstance(item, Mapping):
+                out.append(_canonicalize_hash_value(item, strip_index=True))
+            else:
+                out.append(_canonicalize_hash_value(item))
+        return out
+    return [_canonicalize_hash_value(content)]
+
+
+def _canonical_message_type(msg: BaseMessage) -> str:
+    """Return a chunk-agnostic message type tag so chunks and messages match."""
+    if isinstance(msg, AIMessage):
+        return "ai"
+    if isinstance(msg, HumanMessage):
+        return "human"
+    if isinstance(msg, SystemMessage):
+        return "system"
+    if isinstance(msg, ToolMessage):
+        return "tool"
+    if isinstance(msg, FunctionMessage):
+        return "function"
+    return str(getattr(msg, "type", type(msg).__name__))
+
+
+def _compute_interaction_prefix_hash(
+    messages: Sequence[BaseMessage],
+    *,
+    include_system: bool = False,
+) -> str:
+    """Return a 32-char SHA-256 hex digest of canonical conversation history.
+
+    `SystemMessage` items are excluded by default because `system_instruction` is
+    interaction-scoped and re-sent every turn (so dynamic system prompts do not
+    invalidate `previous_interaction_id`). Pass `include_system=True` when
+    `convert_system_message_to_human=True` folds system messages into `input`.
+    """
+    canonical_msgs: list[dict[str, Any]] = []
+    for msg in messages:
+        if isinstance(msg, SystemMessage) and not include_system:
+            continue
+        entry: dict[str, Any] = {
+            "type": _canonical_message_type(msg),
+            "name": getattr(msg, "name", None),
+            "content": _canonicalize_message_content(msg.content),
+        }
+        role = getattr(msg, "role", None)
+        if role is not None:
+            entry["role"] = str(role)
+        if isinstance(msg, AIMessage):
+            if msg.tool_calls:
+                entry["tool_calls"] = [
+                    {
+                        "id": tc.get("id"),
+                        "name": tc.get("name"),
+                        "args": _canonicalize_hash_value(tc.get("args")),
+                    }
+                    for tc in msg.tool_calls
+                ]
+            if msg.invalid_tool_calls:
+                entry["invalid_tool_calls"] = [
+                    {
+                        "id": itc.get("id"),
+                        "name": itc.get("name"),
+                        "args": _canonicalize_hash_value(itc.get("args")),
+                        "error": itc.get("error"),
+                    }
+                    for itc in msg.invalid_tool_calls
+                ]
+        elif isinstance(msg, ToolMessage):
+            entry["tool_call_id"] = msg.tool_call_id
+            entry["status"] = getattr(msg, "status", "success")
+        canonical_msgs.append(entry)
+
+    payload = json.dumps(
+        canonical_msgs, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:32]
+
+
+def _build_interaction_scope(
+    model_instance: Any,
+    *,
+    base_url_override: str | None = None,
+) -> dict[str, str | None]:
+    """Build deterministic backend/project/location/base_url scope for chaining."""
+    use_vertexai = bool(getattr(model_instance, "_use_vertexai", False))
+    api_client = getattr(getattr(model_instance, "client", None), "_api_client", None)
+
+    scope: dict[str, str | None] = {
+        "backend": "vertexai" if use_vertexai else "google_ai",
+    }
+    if use_vertexai:
+        raw_project = getattr(model_instance, "project", None) or getattr(
+            api_client, "project", None
+        )
+        raw_location = getattr(model_instance, "location", None) or getattr(
+            api_client, "location", None
+        )
+        scope["project"] = (
+            str(raw_project).strip()
+            if isinstance(raw_project, str) and raw_project.strip()
+            else None
+        )
+        loc_str = (
+            str(raw_location).strip()
+            if isinstance(raw_location, str) and raw_location.strip()
+            else ""
+        )
+        scope["location"] = loc_str or "global"
+
+    raw_base_url: Any = base_url_override
+    if not raw_base_url:
+        inst_bu = getattr(model_instance, "base_url", None)
+        if isinstance(inst_bu, str) and inst_bu.strip():
+            raw_base_url = inst_bu.strip()
+        elif isinstance(inst_bu, Mapping):
+            key = "vertexai" if use_vertexai else "gemini"
+            val = inst_bu.get(key) or inst_bu.get("api_endpoint")
+            if isinstance(val, str) and val.strip():
+                raw_base_url = val.strip()
+        if not raw_base_url:
+            client_opts = getattr(model_instance, "client_options", None)
+            if isinstance(client_opts, Mapping):
+                ep = client_opts.get("api_endpoint")
+                if isinstance(ep, str) and ep.strip():
+                    raw_base_url = ep.strip()
+    if isinstance(raw_base_url, str) and raw_base_url.strip():
+        scope["base_url"] = raw_base_url.strip().rstrip("/")
+    return scope
+
+
+def _normalize_interaction_scope(
+    raw_scope: Mapping[str, Any],
+) -> tuple[str, str | None, str | None, str | None]:
+    """Normalize a scope mapping for equality comparison."""
+    backend = str(raw_scope.get("backend") or "")
+    raw_bu = raw_scope.get("base_url")
+    base_url = (
+        str(raw_bu).strip().rstrip("/")
+        if isinstance(raw_bu, str) and raw_bu.strip()
+        else None
+    )
+    if backend == "vertexai":
+        raw_p = raw_scope.get("project")
+        project = (
+            str(raw_p).strip() if isinstance(raw_p, str) and raw_p.strip() else None
+        )
+        raw_l = raw_scope.get("location")
+        location = (
+            str(raw_l).strip() if isinstance(raw_l, str) and raw_l.strip() else "global"
+        )
+        return (backend, project, location, base_url)
+    return (backend, None, None, base_url)
+
+
+def _interaction_scopes_match(
+    candidate: Mapping[str, Any], current: Mapping[str, Any]
+) -> bool:
+    """Return `True` when two stored interaction scope descriptors match."""
+    return _normalize_interaction_scope(candidate) == _normalize_interaction_scope(
+        current
+    )
+
+
 def _resolve_stateful_slicing(
     messages: Sequence[BaseMessage],
     *,
@@ -308,6 +513,9 @@ def _resolve_stateful_slicing(
     explicit_prev_id: Any,
     explicit_store: bool | None,
     continuation_token: str | None = None,
+    current_scope: Mapping[str, str | None] | None = None,
+    include_system_in_hash: bool = False,
+    warn_on_mismatch: bool = True,
 ) -> tuple[str | None, list[BaseMessage] | None, list[BaseMessage]]:
     """Resolve `(prev_id, prior_messages, active_messages)` respecting `store=False`."""
     prior_msgs: list[BaseMessage] | None = None
@@ -349,24 +557,71 @@ def _resolve_stateful_slicing(
                     active_messages = []
     elif explicit_store is not False:
         if use_prev_flag:
-            sliced_id, sliced_msgs = _get_last_interaction_messages(messages)
-            if sliced_id and sliced_msgs:
-                prev_id = sliced_id
-                cut = len(messages) - len(sliced_msgs)
-                prior_msgs = list(messages[:cut])
-                active_messages = sliced_msgs
-            elif sliced_id and not sliced_msgs and clean_cont is not None:
-                prev_id = sliced_id
-                prior_msgs = list(messages)
-                active_messages = []
-            elif sliced_id and not sliced_msgs and len(messages) > 1:
-                # Latest stored AIMessage was trailing; try earlier messages
-                earlier_id, earlier_tail = _get_last_interaction_messages(messages[:-1])
-                if earlier_id and earlier_tail:
-                    prev_id = earlier_id
-                    cut = (len(messages) - 1) - len(earlier_tail)
-                    prior_msgs = list(messages[:cut])
-                    active_messages = [*earlier_tail, messages[-1]]
+            mismatch_reasons: set[str] = set()
+            for idx in range(len(messages) - 1, -1, -1):
+                msg = messages[idx]
+                if not isinstance(msg, AIMessage):
+                    continue
+                meta = msg.response_metadata or {}
+                if (
+                    _classify_model_provider(meta.get("model_provider")) != "native"
+                    or meta.get("stored") is not True
+                ):
+                    continue
+                raw_iid = meta.get("interaction_id") or meta.get("id")
+                if not (isinstance(raw_iid, str) and raw_iid.strip()):
+                    continue
+                cand_iid = raw_iid.strip()
+                is_trailing = idx == len(messages) - 1
+                if is_trailing and clean_cont is None:
+                    # Latest stored AIMessage has no trailing turn; try earlier ones
+                    continue
+
+                state = msg.additional_kwargs.get(_INTERACTION_STATE_KEY)
+                if isinstance(state, Mapping) and isinstance(
+                    state.get("prefix_hash"), str
+                ):
+                    if current_scope is not None:
+                        cand_scope = state.get("scope")
+                        if not isinstance(
+                            cand_scope, Mapping
+                        ) or not _interaction_scopes_match(cand_scope, current_scope):
+                            mismatch_reasons.add("scope")
+                            continue
+                    actual_hash = _compute_interaction_prefix_hash(
+                        messages[: idx + 1], include_system=include_system_in_hash
+                    )
+                    if actual_hash != state["prefix_hash"]:
+                        mismatch_reasons.add("history")
+                        continue
+
+                prev_id = cand_iid
+                prior_msgs = list(messages[: idx + 1])
+                active_messages = list(messages[idx + 1 :])
+                break
+
+            if prev_id is None and mismatch_reasons and warn_on_mismatch:
+                if mismatch_reasons == {"scope"}:
+                    reason_text = (
+                        "the active backend/project/location/base_url scope does not "
+                        "match any stored interaction"
+                    )
+                elif mismatch_reasons == {"history"}:
+                    reason_text = (
+                        "prior conversation history was edited, trimmed, or summarized"
+                    )
+                else:
+                    reason_text = (
+                        "the backend/project/location/base_url scope or prior "
+                        "conversation history changed"
+                    )
+                warnings.warn(
+                    f"Skipping stored previous_interaction_id because {reason_text}; "
+                    "sending full local history with previous_interaction_id=None to "
+                    "start a fresh chain.",
+                    UserWarning,
+                    stacklevel=3,
+                )
         elif (
             clean_cont is not None and messages and isinstance(messages[-1], AIMessage)
         ):
@@ -2934,12 +3189,30 @@ def _prepare_interactions_request(
         raw_cont_tok = mk.get("continuation_token")
     clean_cont_tok = _clean_continuation_token(raw_cont_tok)
 
+    raw_http_opts = kw.pop("http_options", None)
+    per_req_http = _coerce_http_options(raw_http_opts)
+    per_req_base_url = (
+        str(per_req_http.base_url).strip()
+        if per_req_http is not None
+        and per_req_http.base_url is not None
+        and str(per_req_http.base_url).strip()
+        else None
+    )
+    interaction_scope = _build_interaction_scope(
+        model_instance, base_url_override=per_req_base_url
+    )
+    include_system_in_hash = bool(
+        getattr(model_instance, "convert_system_message_to_human", False)
+    )
+
     prev_id, prior_msgs, active_messages = _resolve_stateful_slicing(
         messages,
         use_prev_flag=use_prev_flag,
         explicit_prev_id=explicit_prev_id,
         explicit_store=explicit_store,
         continuation_token=clean_cont_tok,
+        current_scope=interaction_scope,
+        include_system_in_hash=include_system_in_hash,
     )
 
     raw_bg = kw.pop("background", None)
@@ -2992,20 +3265,6 @@ def _prepare_interactions_request(
     should_poll = True if raw_poll is None else bool(raw_poll)
 
     # Timeout (in seconds, default 600.0), retries, headers, base_url, api_version
-    raw_http_opts = kw.pop("http_options", None)
-    per_req_http: HttpOptions | None = None
-    if isinstance(raw_http_opts, Mapping):
-        per_req_http = HttpOptions(**raw_http_opts)
-    elif isinstance(raw_http_opts, HttpOptions):
-        per_req_http = raw_http_opts
-
-    per_req_base_url = (
-        str(per_req_http.base_url).strip()
-        if per_req_http is not None
-        and per_req_http.base_url is not None
-        and str(per_req_http.base_url).strip()
-        else None
-    )
     per_req_client_args = (
         dict(per_req_http.client_args)
         if per_req_http is not None and per_req_http.client_args
@@ -3476,6 +3735,9 @@ def _prepare_interactions_request(
         async_client_args_override=per_req_async_client_args,
         httpx_client_override=per_req_httpx_client,
         httpx_async_client_override=per_req_httpx_async_client,
+        prefix_messages=list(messages),
+        interaction_scope=interaction_scope,
+        include_system_in_hash=include_system_in_hash,
     )
 
 
@@ -3692,12 +3954,29 @@ async def _aprepare_interactions_request(
         model_kwargs_store=mk.get("store"),
         instance_store=model_instance.store,
     )
+    per_req_http_pre = _coerce_http_options(kwargs.get("http_options"))
+    per_req_bu_pre = (
+        str(per_req_http_pre.base_url).strip()
+        if per_req_http_pre is not None
+        and per_req_http_pre.base_url is not None
+        and str(per_req_http_pre.base_url).strip()
+        else None
+    )
+    scope_pre = _build_interaction_scope(
+        model_instance, base_url_override=per_req_bu_pre
+    )
+    include_sys_pre = bool(
+        getattr(model_instance, "convert_system_message_to_human", False)
+    )
     prev_id_pre, _, active_messages = _resolve_stateful_slicing(
         messages,
         use_prev_flag=use_prev_flag,
         explicit_prev_id=explicit_prev_id,
         explicit_store=explicit_store,
         continuation_token=clean_cont_pre,
+        current_scope=scope_pre,
+        include_system_in_hash=include_sys_pre,
+        warn_on_mismatch=False,
     )
 
     raw_bg_pre = kwargs.get("background")

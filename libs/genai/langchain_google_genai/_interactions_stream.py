@@ -31,7 +31,9 @@ from langchain_google_genai._common import SafetySettingDict
 from langchain_google_genai._compat import _translate_interactions_v1_message
 from langchain_google_genai._function_utils import _ToolChoiceType
 from langchain_google_genai._interactions_request import (
+    _INTERACTION_STATE_KEY,
     _aprepare_interactions_request,
+    _compute_interaction_prefix_hash,
     _InteractionsPreparedRequest,
     _normalize_signature_b64,
     _prepare_interactions_request,
@@ -193,6 +195,9 @@ class _InteractionsStreamProcessor:
         output_version: str | None,
         pydantic_schema: type | None,
         previous_interaction_id: str | None = None,
+        prefix_messages: Sequence[BaseMessage] | None = None,
+        interaction_scope: Mapping[str, str | None] | None = None,
+        include_system_in_hash: bool = False,
     ) -> None:
         self._target_name = target_name
         self._model_name = target_name
@@ -201,6 +206,14 @@ class _InteractionsStreamProcessor:
         self._is_v1 = output_version == "v1"
         self._pydantic_schema = pydantic_schema
         self._previous_interaction_id = self._clean_id(previous_interaction_id)
+        self._prefix_messages: list[BaseMessage] | None = (
+            list(prefix_messages) if prefix_messages is not None else None
+        )
+        self._interaction_scope: dict[str, str | None] | None = (
+            dict(interaction_scope) if interaction_scope is not None else None
+        )
+        self._include_system_in_hash = include_system_in_hash
+        self._emitted_agg: AIMessageChunk | None = None
 
         self._interaction_id: str | None = None
         self._fallback_id: str = f"lc_{uuid.uuid4()}"
@@ -334,6 +347,29 @@ class _InteractionsStreamProcessor:
                     },
                 }
             )
+        if (
+            self._requested_store
+            and self._prefix_messages is not None
+            and self._interaction_scope is not None
+        ):
+            combined = msg if self._emitted_agg is None else (self._emitted_agg + msg)
+            self._emitted_agg = combined
+            if chunk_position == "last" and self._interaction_id:
+                state_entry = {
+                    "prefix_hash": _compute_interaction_prefix_hash(
+                        [*self._prefix_messages, combined],
+                        include_system=self._include_system_in_hash,
+                    ),
+                    "scope": dict(self._interaction_scope),
+                }
+                msg = msg.model_copy(
+                    update={
+                        "additional_kwargs": {
+                            **msg.additional_kwargs,
+                            _INTERACTION_STATE_KEY: state_entry,
+                        }
+                    }
+                )
         return ChatGenerationChunk(message=msg, generation_info=generation_info or {})
 
     def _queue_fc_sig(self, call_id: str, sig: str) -> None:
@@ -1044,6 +1080,7 @@ class _InteractionsStreamProcessor:
                 summary,
                 status="failed",
                 err_detail=detail,
+                previous_interaction_id=self._previous_interaction_id,
             )
 
         if etype == "step.start":
@@ -1679,6 +1716,9 @@ class _InteractionsStreamProcessor:
                 output_version=self._output_version,
                 pydantic_schema=self._pydantic_schema,
                 previous_interaction_id=self._previous_interaction_id,
+                prefix_messages=self._prefix_messages,
+                interaction_scope=self._interaction_scope,
+                include_system_in_hash=self._include_system_in_hash,
             )
             self._completed = True
             return [*flushed, _result_to_stream_chunk(polled_res)]
@@ -1981,6 +2021,9 @@ def _poll_non_stream_interaction_sync(
         output_version=prep.output_version,
         pydantic_schema=prep.pydantic_schema,
         previous_interaction_id=prep.previous_interaction_id,
+        prefix_messages=prep.prefix_messages,
+        interaction_scope=prep.interaction_scope,
+        include_system_in_hash=prep.include_system_in_hash,
     )
     return _result_to_stream_chunk(res)
 
@@ -2058,7 +2101,9 @@ def stream_interactions(
                 or prep.target_name
                 or "unknown"
             )
-            _raise_for_interaction_status(created, eff_n)
+            _raise_for_interaction_status(
+                created, eff_n, previous_interaction_id=prep.previous_interaction_id
+            )
         return created
 
     raw_stream: Any = None
@@ -2068,6 +2113,7 @@ def stream_interactions(
             model_name=prep.target_name,
             max_retries=prep.max_retries,
             run_manager=run_manager,
+            previous_interaction_id=prep.previous_interaction_id,
         )
 
         if not hasattr(raw_stream, "__iter__") or hasattr(raw_stream, "steps"):
@@ -2085,6 +2131,9 @@ def stream_interactions(
             output_version=prep.output_version,
             pydantic_schema=prep.pydantic_schema,
             previous_interaction_id=prep.previous_interaction_id,
+            prefix_messages=prep.prefix_messages,
+            interaction_scope=prep.interaction_scope,
+            include_system_in_hash=prep.include_system_in_hash,
         )
         iterator = iter(raw_stream)
         while True:
@@ -2261,7 +2310,9 @@ async def astream_interactions(
                 or prep.target_name
                 or "unknown"
             )
-            _raise_for_interaction_status(created, eff_n)
+            _raise_for_interaction_status(
+                created, eff_n, previous_interaction_id=prep.previous_interaction_id
+            )
         return created
 
     raw_stream: Any = None
@@ -2271,6 +2322,7 @@ async def astream_interactions(
             model_name=prep.target_name,
             max_retries=prep.max_retries,
             run_manager=run_manager,
+            previous_interaction_id=prep.previous_interaction_id,
         )
 
         if not hasattr(raw_stream, "__aiter__") or hasattr(raw_stream, "steps"):
@@ -2286,6 +2338,9 @@ async def astream_interactions(
                 output_version=prep.output_version,
                 pydantic_schema=prep.pydantic_schema,
                 previous_interaction_id=prep.previous_interaction_id,
+                prefix_messages=prep.prefix_messages,
+                interaction_scope=prep.interaction_scope,
+                include_system_in_hash=prep.include_system_in_hash,
             )
             gen_p = _result_to_stream_chunk(res_a)
             if run_manager:
@@ -2300,6 +2355,9 @@ async def astream_interactions(
             output_version=prep.output_version,
             pydantic_schema=prep.pydantic_schema,
             previous_interaction_id=prep.previous_interaction_id,
+            prefix_messages=prep.prefix_messages,
+            interaction_scope=prep.interaction_scope,
+            include_system_in_hash=prep.include_system_in_hash,
         )
         aiterator = raw_stream.__aiter__()
         while True:
