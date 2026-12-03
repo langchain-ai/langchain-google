@@ -34,6 +34,7 @@ from google.genai.client import Client
 from google.genai.errors import ClientError, ServerError
 from google.genai.types import (
     Blob,
+    BlockedReason,
     Candidate,
     CodeExecutionResult,
     Content,
@@ -44,6 +45,7 @@ from google.genai.types import (
     FunctionResponse,
     GenerateContentConfig,
     GenerateContentResponse,
+    GenerateContentResponsePromptFeedback,
     GenerationConfig,
     HttpOptions,
     HttpRetryOptions,
@@ -2164,6 +2166,21 @@ def _finish_reason_fields(
     return {"normalized_finish_reason": normalized}
 
 
+def _prompt_block_fields(
+    prompt_feedback: GenerateContentResponsePromptFeedback | None,
+) -> dict[str, str]:
+    """Map a Gemini prompt block onto `normalized_finish_reason`.
+
+    A blocked prompt returns no candidate, so there is no `finish_reason` to map.
+    Core already reports any `block_reason` as a `refusal` content block, so
+    normalize it the same way.
+    """
+    reason = prompt_feedback.block_reason if prompt_feedback else None
+    if not reason or reason == BlockedReason.BLOCKED_REASON_UNSPECIFIED:
+        return {}
+    return {"normalized_finish_reason": "refusal"}
+
+
 def _mark_streamed_tool_call(gen: ChatGenerationChunk, saw_tool_call: bool) -> bool:
     """Upgrade a final `stop` to `tool_call` when an earlier chunk had tool calls.
 
@@ -2357,6 +2374,8 @@ def _response_to_result(
         response_metadata: dict[str, Any] = {"model_provider": "google_genai"}
         if response.prompt_feedback:
             response_metadata["prompt_feedback"] = response.prompt_feedback.model_dump()
+        finish_fields = _prompt_block_fields(response.prompt_feedback)
+        response_metadata.update(finish_fields)
         if stream:
             generations = [
                 ChatGenerationChunk(
@@ -2365,14 +2384,14 @@ def _response_to_result(
                         response_metadata=response_metadata,
                         usage_metadata=lc_usage,
                     ),
-                    generation_info={},
+                    generation_info=dict(finish_fields),
                 )
             ]
         else:
             generations = [
                 ChatGeneration(
                     message=AIMessage("", response_metadata=response_metadata),
-                    generation_info={},
+                    generation_info=dict(finish_fields),
                 )
             ]
     return ChatResult(generations=generations, llm_output=llm_output)

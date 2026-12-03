@@ -16,12 +16,14 @@ import pytest
 from google.genai.errors import ClientError, ServerError
 from google.genai.types import (
     Blob,
+    BlockedReason,
     Candidate,
     Content,
     FinishReason,
     FunctionCall,
     FunctionResponse,
     GenerateContentResponse,
+    GenerateContentResponsePromptFeedback,
     GenerateContentResponseUsageMetadata,
     HttpOptions,
     HttpRetryOptions,
@@ -9557,6 +9559,68 @@ def test_normalized_finish_reason(finish_reason: FinishReason, expected: str) ->
     assert info["finish_reason"] == finish_reason.name
     assert info["normalized_finish_reason"] == expected
     assert "finish_state" not in info
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "block_reason",
+    [BlockedReason.SAFETY, BlockedReason.PROHIBITED_CONTENT, BlockedReason.OTHER],
+)
+def test_normalized_finish_reason_prompt_block(
+    block_reason: BlockedReason, stream: bool
+) -> None:
+    response = GenerateContentResponse(
+        candidates=[],
+        prompt_feedback=GenerateContentResponsePromptFeedback(
+            block_reason=block_reason
+        ),
+    )
+
+    generation = _response_to_result(response, stream=stream).generations[0]
+
+    assert generation.generation_info == {"normalized_finish_reason": "refusal"}
+    message = generation.message
+    assert message.response_metadata["normalized_finish_reason"] == "refusal"
+    assert "finish_reason" not in message.response_metadata
+    assert [block["type"] for block in message.content_blocks] == ["refusal"]
+
+
+@pytest.mark.parametrize(
+    "prompt_feedback",
+    [
+        None,
+        GenerateContentResponsePromptFeedback(),
+        GenerateContentResponsePromptFeedback(
+            block_reason=BlockedReason.BLOCKED_REASON_UNSPECIFIED
+        ),
+    ],
+)
+def test_normalized_finish_reason_empty_without_block(
+    prompt_feedback: GenerateContentResponsePromptFeedback | None,
+) -> None:
+    response = GenerateContentResponse(candidates=[], prompt_feedback=prompt_feedback)
+
+    generation = _response_to_result(response).generations[0]
+
+    assert generation.generation_info == {}
+    assert "normalized_finish_reason" not in generation.message.response_metadata
+
+
+def test_normalized_finish_reason_prompt_block_invoke() -> None:
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    assert llm.client is not None
+    response = GenerateContentResponse(
+        candidates=[],
+        prompt_feedback=GenerateContentResponsePromptFeedback(
+            block_reason=BlockedReason.PROHIBITED_CONTENT
+        ),
+    )
+
+    with patch.object(llm.client.models, "generate_content", return_value=response):
+        message = llm.invoke("hi")
+
+    assert message.content == ""
+    assert message.response_metadata["normalized_finish_reason"] == "refusal"
 
 
 def test_normalized_finish_reason_lowercase_raw_value() -> None:
