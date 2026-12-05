@@ -1,6 +1,9 @@
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from tempfile import NamedTemporaryFile
 
 import pytest
+from langchain_core._security._transport import SSRFBlockedError
 
 from langchain_google_vertexai._image_utils import (
     ImageBytesLoader,
@@ -108,3 +111,31 @@ def test_image_bytes_loader() -> None:
     )
 
     assert recovered_b64 == base64_image
+
+
+def test_image_bytes_loader_blocks_ssrf_loopback() -> None:
+    """Loopback URLs must be blocked before any HTTP request is sent."""
+    received_requests: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            received_requests.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"secret-metadata")
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        loader = ImageBytesLoader()
+        with pytest.raises(SSRFBlockedError):
+            loader.load_bytes(f"http://127.0.0.1:{port}/secret")
+        assert received_requests == []
+    finally:
+        server.shutdown()
+        server.server_close()
