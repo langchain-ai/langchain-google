@@ -11,6 +11,7 @@ from google import genai
 from langchain_core.decisions import Box, Choice, Noul, Score
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages.content import create_video_block
 from pydantic import JsonValue, SecretStr, ValidationError
 
 from langchain_google_genai.classifier import GoogleGenAIClassifier
@@ -432,6 +433,121 @@ def test_media_in_messages_is_sent_in_place() -> None:
         {"type": "document", "data": "UERG", "mime_type": "application/pdf"},
     ]
     assert content[0]["text"].startswith('{"role": "user"')
+
+
+_PROCESSING: dict[str, JsonValue] = {
+    "type": "static",
+    "page_options": {"start_page": 1, "end_page": 2},
+}
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (
+            {"resolution": "low", "processing": _PROCESSING},
+            {"resolution": "low", "processing": _PROCESSING},
+        ),
+        (
+            {"extras": {"resolution": "low", "processing": _PROCESSING}},
+            {"resolution": "low", "processing": _PROCESSING},
+        ),
+        (
+            {"resolution": "high", "extras": {"resolution": "low"}},
+            {"resolution": "high"},
+        ),
+        ({"resolution": None, "extras": {"resolution": None}}, {}),
+        ({"extras": None}, {}),
+    ],
+)
+def test_media_options_are_sent(
+    options: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    state = {
+        "contract": {
+            "type": "file",
+            "url": "https://example.com/c.pdf",
+            "mime_type": "application/pdf",
+            **options,
+        }
+    }
+
+    content = _to_decision_input(state)
+
+    assert isinstance(content, list)
+    assert content[1] == {
+        "type": "document",
+        "uri": "https://example.com/c.pdf",
+        "mime_type": "application/pdf",
+        **expected,
+    }
+
+
+def test_media_options_in_messages_are_sent() -> None:
+    messages = [
+        HumanMessage(
+            content_blocks=[
+                create_video_block(
+                    url="https://example.com/v.mp4",
+                    mime_type="video/mp4",
+                    resolution="low",
+                ),
+            ]
+        ),
+        HumanMessage(
+            content=[
+                {
+                    "type": "image",
+                    "base64": "AAAA",
+                    "mime_type": "image/png",
+                    "resolution": "high",
+                },
+            ]
+        ),
+    ]
+
+    content = _to_decision_input(messages)
+
+    assert isinstance(content, list)
+    assert [block for block in content if block["type"] != "text"] == [
+        {
+            "type": "video",
+            "uri": "https://example.com/v.mp4",
+            "mime_type": "video/mp4",
+            "resolution": "low",
+        },
+        {
+            "type": "image",
+            "data": "AAAA",
+            "mime_type": "image/png",
+            "resolution": "high",
+        },
+    ]
+
+
+def test_other_extras_are_not_sent() -> None:
+    message = AIMessage(
+        content=[
+            {
+                "type": "image",
+                "base64": "AAAA",
+                "mime_type": "image/png",
+                "extras": {"signature": "c2ln"},
+            },
+            {
+                "type": "image_url",
+                "image_url": {"url": "https://example.com/a.png", "detail": "low"},
+            },
+        ]
+    )
+
+    content = _to_decision_input(message)
+
+    assert isinstance(content, list)
+    assert [block for block in content if block["type"] != "text"] == [
+        {"type": "image", "data": "AAAA", "mime_type": "image/png"},
+        {"type": "image", "uri": "https://example.com/a.png"},
+    ]
 
 
 def test_dicts_without_media_data_are_json() -> None:
