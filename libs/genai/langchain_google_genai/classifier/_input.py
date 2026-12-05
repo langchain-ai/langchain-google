@@ -27,13 +27,21 @@ _MEDIA_TYPES = {
 }
 """LangChain standard media block types mapped to Decisions API input types."""
 
+_MEDIA_OPTIONS = ("resolution", "processing")
+"""Decisions API media block fields read from a standard media block.
+
+Each is read from the block itself, then from its `extras`. Other keys, such as
+thought signatures in `extras`, are not sent.
+"""
+
 
 def _to_decision_input(state: State) -> str | list[dict[str, Any]]:
     """Convert state to a string or a list of Decisions API content blocks.
 
     Strings are sent as-is. Any other state is serialized to JSON text, with
     LangChain standard media blocks sent as native media blocks at the position where
-    they appear in the text.
+    they appear in the text. Media options (`resolution`, `processing`) set on a
+    media block or in its `extras` are sent as fields of the API media block.
 
     Args:
         state: Text, messages, or structured state to classify.
@@ -225,4 +233,13 @@ def _to_api_media(block: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError(msg)
     if mime_type:
         part["mime_type"] = mime_type
+    extras = block.get("extras")
+    if not isinstance(extras, Mapping):
+        extras = {}
+    for key in _MEDIA_OPTIONS:
+        value = block.get(key)
+        if value is None:
+            value = extras.get(key)
+        if value is not None:
+            part[key] = value
     return part

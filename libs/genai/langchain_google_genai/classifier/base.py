@@ -43,7 +43,8 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     messages, is sent as JSON text, with messages converted to role/content objects.
     LangChain standard media blocks (`type` of `image`, `audio`, `video`, or `file`,
     with `base64` or `url` data) are sent as native media at the position where they
-    appear in the JSON text.
+    appear in the JSON text. Decisions API media options, such as `resolution` or
+    document `processing`, can be set on a media block or in its `extras`.
 
     Args:
         model: Decisions model used to answer questions.
@@ -99,7 +100,8 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     ??? example "Classify an image"
 
         Standard LangChain media blocks are sent as media wherever they appear in the
-        state.
+        state. Decisions API media options, such as `resolution`, can be set in the
+        block's `extras`.
 
         ```python
         from langchain_core.messages import HumanMessage
@@ -114,6 +116,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
                                 "type": "image",
                                 "base64": image_data,
                                 "mime_type": "image/jpeg",
+                                "extras": {"resolution": "high"},
                             },
                         ]
                     )
