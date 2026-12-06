@@ -3040,11 +3040,11 @@ wheels = [
 
 [[package]]
 name = "types-google-cloud-ndb"
-version = "2.4.0.20261021"
+version = "2.4.0.20261122"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e6/6b/cd41369a6bfc94494e10a30e9275456b1ccf42a5343083530b8cabc90040/types_google_cloud_ndb-2.4.0.20261021.tar.gz", hash = "sha256:89c15cdfa2d4684a8d0c7646401689c7ed717931f254b924a94d421d0205739e", size = 20551, upload-time = "2026-10-21T06:42:05.822Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/f6/67c8c8e6b65e3740dba281cb4725baa3bce7600abe94bc57f0c1424d0bca/types_google_cloud_ndb-2.4.0.20261122.tar.gz", hash = "sha256:f020135fbbf24780841bdb2abf31fe7a5ab948c1a1d32e16d4b7d4b1e0ffd499", size = 20577, upload-time = "2026-11-22T08:59:25.831Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/99/a2/76d0133f092f405977da24caffd46a2ac19e038cbd8b26bcd282d58f0f67/types_google_cloud_ndb-2.4.0.20261021-py3-none-any.whl", hash = "sha256:a9d4bea1e1e5a5e94d67ab066f41728025e91846981c28aed6e01a8c67685cdc", size = 22972, upload-time = "2026-10-21T06:42:04.85Z" },
+    { url = "https://files.pythonhosted.org/packages/05/c5/44dc415502a14826b49f15b5db1ae002971360c28b7167de1cfb1fb73e5f/types_google_cloud_ndb-2.4.0.20261122-py3-none-any.whl", hash = "sha256:5b7e40fb8412e5352485fc304437af4d86bbefbe4f30dd81298a578b36a3dc50", size = 22992, upload-time = "2026-11-22T08:59:25.104Z" },
 ]
 
 [[package]]
@@ -3067,23 +3067,23 @@ wheels = [
 
 [[package]]
 name = "types-protobuf"
-version = "7.35.1.20260827"
+version = "7.35.1.20261122"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/44/07/541ffc94a4baee7d92ec91d91018aa684f97ece608b74619863e3cfd9cb3/types_protobuf-7.35.1.20260827.tar.gz", hash = "sha256:5a98c18177cfd968d6a0de55ecfc4221aa829ef88bcd86104298e028516b04af", size = 69646, upload-time = "2026-08-27T12:06:04.93Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2b/01/2b04865447656eeb92eb075e42c221d6a2262aef89ccc2053d556381404a/types_protobuf-7.35.1.20261122.tar.gz", hash = "sha256:705644f0c8618252eacf878047dc649b875eb8f4b7518df336513173334a1976", size = 69901, upload-time = "2026-11-22T08:57:48.005Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/e2/7ce7c4802bcf3732155dedc23fe3d2b506a387d6b42da61261886f42af80/types_protobuf-7.35.1.20260827-py3-none-any.whl", hash = "sha256:7cc452a012678a6a889287d4cb702ea54b9f90a6ab0f3aa4c019d21f3ae7529b", size = 86412, upload-time = "2026-08-27T12:06:03.826Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/9c/1f3c4f73b50db06a1ec4f1c76d696738d5bbe3c85966abfc3f7ac8bdd83c/types_protobuf-7.35.1.20261122-py3-none-any.whl", hash = "sha256:b4e002599d9d7e8e377dd0faa5e70d133081148a0e370ba920f93c402526ed90", size = 86471, upload-time = "2026-11-22T08:57:46.937Z" },
 ]
 
 [[package]]
 name = "types-requests"
-version = "2.33.0.20261006"
+version = "2.33.0.20261030"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/57/15/9b7e2e2e7c87d01366185b198b3febc6bc0c973f2bf21a62da4ab7d3495e/types_requests-2.33.0.20261006.tar.gz", hash = "sha256:0652999e9306aea345f40732d58fa49a7f6cade6a0d74d92119c5c8d82eddaf0", size = 25316, upload-time = "2026-10-06T08:15:57.782Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a6/15/63ec82f647272ae3df5124def156344ab8856d29d8c4931947f1f15c003b/types_requests-2.33.0.20261030.tar.gz", hash = "sha256:42d75eb02ed0f8220904c8fc08d3129742e7fce42fd5cf706395c8bb4c0ad990", size = 25538, upload-time = "2026-10-30T07:50:39.413Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/72/b82789207b3d360ce9f5a4372c790c52cc3dd928aeb7d4faeec652b651b2/types_requests-2.33.0.20261006-py3-none-any.whl", hash = "sha256:26cc8146505cab33cda9737991929e4144c559bebe05078ccc6998f27c4ca2c1", size = 21445, upload-time = "2026-10-06T08:15:56.658Z" },
+    { url = "https://files.pythonhosted.org/packages/95/35/77ed86be430bd179d34905d62cdb5ba6747c635737092088fcf03c753c61/types_requests-2.33.0.20261030-py3-none-any.whl", hash = "sha256:06cfc2e92399bf46eda78a65cd0e2203d29ebbeede78b4ab0a5922f749ce1492", size = 21450, upload-time = "2026-10-30T07:50:38.247Z" },
 ]
 
 [[package]]
