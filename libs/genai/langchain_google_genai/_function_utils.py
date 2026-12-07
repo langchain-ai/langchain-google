@@ -137,6 +137,17 @@ def _format_json_schema_to_gapic(schema: dict[str, Any]) -> dict[str, Any]:
     return converted_schema
 
 
+def _is_required_only_any_of(any_of: Any) -> bool:
+    return (
+        isinstance(any_of, list)
+        and bool(any_of)
+        and all(
+            isinstance(branch, dict) and branch.keys() == {"required"}
+            for branch in any_of
+        )
+    )
+
+
 def _dict_to_genai_schema(
     schema: dict[str, Any],
     is_property: bool = False,
@@ -145,6 +156,16 @@ def _dict_to_genai_schema(
     if schema is not None:
         dereferenced_schema = dereference_refs(schema)
         formatted_schema = _format_json_schema_to_gapic(dereferenced_schema)
+        # Gemini can't express alternative `required` sets, and keeping them would
+        # drop `type: OBJECT` below, which makes Gemini reject the whole request.
+        if _is_required_only_any_of(formatted_schema.get("anyOf")):
+            logger.warning(
+                "'anyOf' with only alternative 'required' sets is not supported "
+                "in schema, ignoring"
+            )
+            formatted_schema = {
+                key: value for key, value in formatted_schema.items() if key != "anyOf"
+            }
         # Convert the formatted schema to google.genai.types.Schema
         schema_dict = {}
         # Set type if present
