@@ -642,7 +642,11 @@ def _slice_output_steps(steps: Sequence[Any]) -> list[Any]:
     """Return only assistant output steps following any echoed input steps."""
     cut = 0
     for idx, step in enumerate(steps):
-        if _get_field(step, "type") in ("user_input", "function_result"):
+        if _get_field(step, "type") in (
+            "user_input",
+            "system_input",
+            "function_result",
+        ):
             cut = idx + 1
     return list(steps[cut:])
 

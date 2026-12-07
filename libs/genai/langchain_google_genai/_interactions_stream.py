@@ -1089,7 +1089,7 @@ class _InteractionsStreamProcessor:
             step = _get_field(event, "step")
             stype = str(_get_field(step, "type") or "")
 
-            if stype in ("user_input", "function_result"):
+            if stype in ("user_input", "system_input", "function_result"):
                 self._slots[idx] = _StepSlot(
                     kind="input", step_type=stype, emitted_block=True
                 )
