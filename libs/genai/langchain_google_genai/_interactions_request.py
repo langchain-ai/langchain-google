@@ -3251,12 +3251,15 @@ def _supports_system_input(
     base_url: str | None = None,
 ) -> bool:
     """Check whether a model interaction supports in-place system updates."""
+    model_name = _normalize_gemini_model_name(effective_model)
+    generation = re.match(r"gemini-(\d+)(?:[.-]|$)", model_name)
     if (
         is_agent
         or getattr(model_instance, "_use_vertexai", False)
         or getattr(model_instance, "convert_system_message_to_human", False)
-        or _normalize_gemini_model_name(effective_model)
-        not in {"gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"}
+        or generation is None
+        or int(generation[1]) < 4
+        or re.match(r"gemini-4-argon(?:-|$)", model_name)
     ):
         return False
     resolved = _resolve_interactions_api_version(

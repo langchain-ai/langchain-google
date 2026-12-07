@@ -444,6 +444,24 @@ def test_system_input_profile_requires_default_interactions_route() -> None:
     assert not (_llm().profile or {}).get("mid_conversation_tools")
 
 
+@pytest.mark.parametrize(
+    ("model_name", "supported"),
+    [
+        ("gemini-4-carbon", True),
+        ("gemini-4-neon-001", True),
+        ("gemini-5-test", True),
+        ("gemini-10-test", True),
+        ("gemini-4-argon", False),
+        ("gemini-4-argon-001", False),
+        ("gemini-3.8-flash", False),
+    ],
+)
+def test_system_input_model_generation(model_name: str, supported: bool) -> None:
+    profile = _llm(model=model_name).profile or {}
+    assert bool(profile.get("mid_conversation_system_messages")) is supported
+    assert bool(profile.get("mid_conversation_tools")) is supported
+
+
 def test_assistant_step_order_interleaved_segments_and_signatures() -> None:
     sig_a = base64.b64encode(b"real-sig-A").decode("ascii")
     sig_b = base64.b64encode(b"real-sig-B").decode("ascii")
