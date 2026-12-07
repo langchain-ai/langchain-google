@@ -37,6 +37,7 @@ from langchain_google_genai._interactions_request import (
     _InteractionsPreparedRequest,
     _normalize_signature_b64,
     _prepare_interactions_request,
+    _SystemHashMode,
 )
 from langchain_google_genai._interactions_response import (
     _NON_TERMINAL_STATUSES,
@@ -197,7 +198,7 @@ class _InteractionsStreamProcessor:
         previous_interaction_id: str | None = None,
         prefix_messages: Sequence[BaseMessage] | None = None,
         interaction_scope: Mapping[str, str | None] | None = None,
-        include_system_in_hash: bool = False,
+        include_system_in_hash: _SystemHashMode = False,
     ) -> None:
         self._target_name = target_name
         self._model_name = target_name

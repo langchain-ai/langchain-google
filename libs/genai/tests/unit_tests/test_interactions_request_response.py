@@ -549,6 +549,61 @@ def test_system_input_follows_per_request_model_override() -> None:
     assert any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
 
 
+@pytest.mark.parametrize(
+    ("edited", "chained"),
+    [("leading", True), ("mid_conversation", False)],
+)
+def test_system_input_prefix_hash_ignores_leading_system_messages(
+    edited: str, chained: bool
+) -> None:
+    seen_calls: list[dict[str, Any]] = []
+
+    def _fake_create(**kwargs: Any) -> dict[str, Any]:
+        seen_calls.append(copy.deepcopy(kwargs))
+        return {
+            "id": f"int_{len(seen_calls)}",
+            "model": _SYSTEM_INPUT_MODEL,
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": "reply"}],
+                }
+            ],
+        }
+
+    llm = _llm(model=_SYSTEM_INPUT_MODEL, use_previous_interaction_id=True)
+    sync_ia = Mock(create=Mock(side_effect=_fake_create))
+    with _use_fake_interactions(llm, sync_ia=sync_ia):
+        turn_1 = [
+            SystemMessage("Prompt v1"),
+            HumanMessage("First turn"),
+            AIMessage("Answer"),
+            SystemMessage("Update v1"),
+            HumanMessage("Second turn"),
+        ]
+        ai = llm.invoke(turn_1)
+        leading = "Prompt v2" if edited == "leading" else "Prompt v1"
+        update = "Update v2" if edited == "mid_conversation" else "Update v1"
+        turn_2 = [
+            SystemMessage(leading),
+            *turn_1[1:3],
+            SystemMessage(update),
+            turn_1[4],
+            ai,
+            HumanMessage("Third turn"),
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            llm.invoke(turn_2)
+
+    assert seen_calls[-1].get("previous_interaction_id") == (
+        "int_1" if chained else None
+    )
+    assert seen_calls[-1]["system_instruction"] == leading
+    assert any("Skipping stored" in str(w.message) for w in caught) is not chained
+
+
 def test_assistant_step_order_interleaved_segments_and_signatures() -> None:
     sig_a = base64.b64encode(b"real-sig-A").decode("ascii")
     sig_b = base64.b64encode(b"real-sig-B").decode("ascii")

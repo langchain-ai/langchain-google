@@ -15,7 +15,7 @@ import re
 import warnings
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
 import filetype  # type: ignore[import-untyped]
@@ -89,6 +89,7 @@ _DEFAULT_INTERACTIONS_TIMEOUT_S = 600.0
 _DEFAULT_POLLING_INTERVAL_S = 2.0
 _MAX_EXTERNAL_MEDIA_BYTES = 50 * 1024 * 1024  # 50 MiB
 _INTERACTION_STATE_KEY = "__gemini_interaction_state__"
+_SystemHashMode = bool | Literal["after_first_turn"]
 _SKIP_THOUGHT_SIGNATURE_B64 = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
 
 _AUDIO_FORMAT_MAP: dict[str, str] = {
@@ -156,7 +157,7 @@ class _InteractionsPreparedRequest:
     httpx_async_client_override: Any = None
     prefix_messages: list[BaseMessage] | None = None
     interaction_scope: dict[str, str | None] | None = None
-    include_system_in_hash: bool = False
+    include_system_in_hash: _SystemHashMode = False
 
 
 def _strip_model_prefix(raw_model: str) -> str:
@@ -371,19 +372,27 @@ def _canonical_message_type(msg: BaseMessage) -> str:
 def _compute_interaction_prefix_hash(
     messages: Sequence[BaseMessage],
     *,
-    include_system: bool = False,
+    include_system: _SystemHashMode = False,
 ) -> str:
     """Return a 32-char SHA-256 hex digest of canonical conversation history.
 
     `SystemMessage` items are excluded by default because `system_instruction` is
     interaction-scoped and re-sent every turn (so dynamic system prompts do not
     invalidate `previous_interaction_id`). Pass `include_system=True` when
-    system messages are sent in `input` rather than only as `system_instruction`.
+    `convert_system_message_to_human=True` folds every system message into
+    `input`. Pass `"after_first_turn"` when only system messages after the first
+    turn are sent in `input`, as `system_input` steps, and leading ones remain
+    `system_instruction`.
     """
     canonical_msgs: list[dict[str, Any]] = []
+    seen_non_system = False
     for msg in messages:
-        if isinstance(msg, SystemMessage) and not include_system:
+        if isinstance(msg, SystemMessage) and not (
+            include_system is True
+            or (include_system == "after_first_turn" and seen_non_system)
+        ):
             continue
+        seen_non_system = True
         entry: dict[str, Any] = {
             "type": _canonical_message_type(msg),
             "name": getattr(msg, "name", None),
@@ -516,7 +525,7 @@ def _resolve_stateful_slicing(
     explicit_store: bool | None,
     continuation_token: str | None = None,
     current_scope: Mapping[str, str | None] | None = None,
-    include_system_in_hash: bool = False,
+    include_system_in_hash: _SystemHashMode = False,
     warn_on_mismatch: bool = True,
 ) -> tuple[str | None, list[BaseMessage] | None, list[BaseMessage]]:
     """Resolve `(prev_id, prior_messages, active_messages)` respecting `store=False`."""
@@ -3431,8 +3440,10 @@ def _prepare_interactions_request(
     use_system_input = _request_supports_system_input(
         model_instance, kwargs, per_req_http, per_req_base_url
     )
-    include_system_in_hash = use_system_input or bool(
-        getattr(model_instance, "convert_system_message_to_human", False)
+    include_system_in_hash: _SystemHashMode = (
+        "after_first_turn"
+        if use_system_input
+        else bool(getattr(model_instance, "convert_system_message_to_human", False))
     )
 
     prev_id, prior_msgs, active_messages = _resolve_stateful_slicing(
@@ -4132,9 +4143,13 @@ async def _aprepare_interactions_request(
     scope_pre = _build_interaction_scope(
         model_instance, base_url_override=per_req_bu_pre
     )
-    include_sys_pre = _request_supports_system_input(
-        model_instance, kwargs, per_req_http_pre, per_req_bu_pre
-    ) or bool(getattr(model_instance, "convert_system_message_to_human", False))
+    include_sys_pre: _SystemHashMode = (
+        "after_first_turn"
+        if _request_supports_system_input(
+            model_instance, kwargs, per_req_http_pre, per_req_bu_pre
+        )
+        else bool(getattr(model_instance, "convert_system_message_to_human", False))
+    )
     prev_id_pre, _, active_messages = _resolve_stateful_slicing(
         messages,
         use_prev_flag=use_prev_flag,
