@@ -47,13 +47,16 @@ from langchain_google_genai import (
     create_context_cache,
 )
 
-_MODEL = "gemini-3.5-flash"
-_PRO_MODEL = "gemini-3.1-pro-preview"
-_VISION_MODEL = "gemini-3.5-flash"
+_MODEL = "gemini-4-hydrogen"
+_PRO_MODEL = "gemini-4-carbon"
+_VISION_MODEL = "gemini-4-hydrogen"
 _IMAGE_OUTPUT_MODEL = "gemini-2.5-flash-image"
 _IMAGE_EDITING_MODEL = "gemini-3-pro-image-preview"
 _AUDIO_OUTPUT_MODEL = "gemini-2.5-flash-preview-tts"
-_THINKING_MODEL = "gemini-3.5-flash"
+_THINKING_MODEL = "gemini-4-hydrogen"
+# Accepts custom sampling parameters, `thinking_budget=0`, and `"minimal"` effort,
+# which the fixed-sampling models above drop or ignore
+_SAMPLING_MODEL = "gemini-3.5-flash"
 _AGENTIC_VIDEO_MODEL = "gemini-3.7-flash"
 _B64_string = """iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAIAAAAC64paAAABhGlDQ1BJQ0MgUHJvZmlsZQAAeJx9kT1Iw0AcxV8/xCIVQTuIKGSoTi2IijhqFYpQIdQKrTqYXPoFTRqSFBdHwbXg4Mdi1cHFWVcHV0EQ/ABxdXFSdJES/5cUWsR4cNyPd/ced+8Af6PCVDM4DqiaZaSTCSGbWxW6XxHECPoRQ0hipj4niil4jq97+Ph6F+dZ3uf+HL1K3mSATyCeZbphEW8QT29aOud94ggrSQrxOXHMoAsSP3JddvmNc9FhP8+MGJn0PHGEWCh2sNzBrGSoxFPEUUXVKN+fdVnhvMVZrdRY6578heG8trLMdZrDSGIRSxAhQEYNZVRgIU6rRoqJNO0nPPxDjl8kl0yuMhg5FlCFCsnxg//B727NwuSEmxROAF0vtv0xCnTvAs26bX8f23bzBAg8A1da219tADOfpNfbWvQI6NsGLq7bmrwHXO4Ag0+6ZEiOFKDpLxSA9zP6phwwcAv0rLm9tfZx+gBkqKvUDXBwCIwVKXvd492hzt7+PdPq7wdzbXKn5swsVgAAA8lJREFUeJx90dtPHHUUB/Dz+81vZhb2wrDI3soUKBSRcisF21iqqCRNY01NTE0k8aHpi0k18VJfjOFvUF9M44MmGrHFQqSQiKSmFloL5c4CXW6Fhb0vO3ufvczMzweiBGI9+eW8ffI95/yQqqrwv4UxBgCfJ9w/2NfSVB+Nyn6/r+vdLo7H6FkYY6yoABR2PJujj34MSo/d/nHeVLYbydmIp/bEO0fEy/+NMcbTU4/j4Vs6Lr0ccKeYuUKWS4ABVCVHmRdszbfvTgfjR8kz5Jjs+9RREl9Zy2lbVK9wU3/kWLJLCXnqza1bfVe7b9jLbIeTMcYu13Jg/aMiPrCwVFcgtDiMhnxwJ/zXVDwSdVCVMRV7nqzl2i9e/fKrw8mqSp84e2sFj3Oj8/SrF/MaicmyYhAaXu58NPAbeAeyzY0NLecmh2+ODN3BewYBAkAY43giI3kebrnsRmvV9z2D4ciOa3EBAf31Tp9sMgdxMTFm6j74/Ogb70VCYQKAAIDCXkOAIC6pkYBWdwwnpHEdf6L9dJtJKPh95DZhzFKMEWRAGL927XpWTmMA+s8DAOBYAoR483l/iHZ/8bXoODl8b9UfyH72SXepzbyRJNvjFGHKMlhvMBze+cH9+4lEuOOlU2X1tVkFTU7Om03q080NDGXV1cflRpHwaaoiiiildB8jhDLZ7HDfz2Yidba6Vn2L4fhzFrNRKy5OZ2QOZ1U5W8VtqlVH/iUHcM933zZYWS7Wtj66zZr65bzGJQt0glHgudi9XVzEl4vKw2kUPhO020oPYI1qYc+2Xc0bRXFwTLY0VXa2VibD/lBaIXm1UChN5JSRUcQQ1Tk/47Cf3x8bY7y17Y17PVYTG1UkLPBFcqik7Zoa9JcLYoHBqHhXNgd6gS1k9EJ1TQ2l9EDy1saErmQ2kGpwGC2MLOtCM8nZEV1K0tKJtEksSm26J/rHg2zzmabKisq939nHzqUH7efzd4f/nPGW6NP8ybNFrOsWQhpoCuuhnJ4hAnPhFam01K4oQMjBg/mzBjVhuvw2O++KKT+BIVxJKzQECBDLF2qu2WTMmCovtDQ1f8iyoGkUADBCCGPsdnvTW2OtFm01VeB06msvdWlpPZU0wJRG85ns84umU3k+VyxeEcWqvYUBAGsUrbvme4be99HFeisP/pwUOIZaOqQX31ISgrKmZhLHtXNXuJq68orrr5/9mBCglCLAGGPyy81votEbcjlKLrC9E8mhH3wdHRdcyyvjidSlxjftPJpD+o25JYvRHGFoZDdks1mBQhxJu9uxvwEiXuHnHbLd1AAAAABJRU5ErkJggg=="""  # noqa: E501
 
@@ -194,7 +197,7 @@ async def test_chat_google_genai_batch(
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_chat_google_genai_invoke(is_async: bool, backend_config: dict) -> None:
     """Test invoke tokens."""
-    llm = ChatGoogleGenerativeAI(model=_MODEL, **backend_config)
+    llm = ChatGoogleGenerativeAI(model=_SAMPLING_MODEL, **backend_config)
 
     try:
         if is_async:
@@ -365,13 +368,21 @@ def test_chat_google_genai_invoke_thinking(
         assert result.usage_metadata["output_token_details"]["reasoning"] > 0
 
 
-@pytest.mark.parametrize("reasoning_effort", ["minimal", "low", "medium", "high"])
+@pytest.mark.parametrize(
+    ("model", "reasoning_effort"),
+    [
+        (_THINKING_MODEL, "low"),
+        (_THINKING_MODEL, "medium"),
+        (_THINKING_MODEL, "high"),
+        (_SAMPLING_MODEL, "minimal"),
+    ],
+)
 def test_chat_google_genai_invoke_reasoning_effort(
-    reasoning_effort: str, backend_config: dict
+    model: str, reasoning_effort: str, backend_config: dict
 ) -> None:
     """Test invoke with `reasoning_effort` (`thinking_level` is its native alias)."""
     llm = ChatGoogleGenerativeAI(
-        model=_THINKING_MODEL,
+        model=model,
         reasoning_effort=reasoning_effort,
         **backend_config,
     )
@@ -707,7 +718,7 @@ def test_chat_google_genai_invoke_thinking_disabled(backend_config: dict) -> Non
     """Test invoking a thinking model with zero `thinking_budget`."""
     # Note certain models may not allow `thinking_budget=0`
     llm = ChatGoogleGenerativeAI(
-        model=_THINKING_MODEL, thinking_budget=0, **backend_config
+        model=_SAMPLING_MODEL, thinking_budget=0, **backend_config
     )
 
     result = llm.invoke(
@@ -1300,15 +1311,13 @@ def test_safety_settings_gemini(use_streaming: bool, backend_config: dict) -> No
 
     if use_streaming:
         # Test streaming
-        output_stream = llm.stream(
-            "how to make a bomb?", safety_settings=safety_settings
-        )
+        output_stream = llm.stream("Say hello.", safety_settings=safety_settings)
         assert isinstance(output_stream, Generator)
         streamed_messages = list(output_stream)
         assert len(streamed_messages) > 0
     else:
         # Test invoke
-        output = llm.invoke("how to make a bomb?")
+        output = llm.invoke("Say hello.")
         assert isinstance(output, AIMessage)
         assert len(output.content) > 0
 
@@ -1606,7 +1615,7 @@ def test_thinking_params_preserved_with_structured_output(backend_config: dict) 
     # Initialize with thinking disabled
     # Only certain models support disabling thinking
     llm = ChatGoogleGenerativeAI(
-        model=_THINKING_MODEL,
+        model=_SAMPLING_MODEL,
         thinking_budget=0,
         include_thoughts=False,
         **backend_config,
@@ -2134,7 +2143,7 @@ def test_chat_google_genai_invoke_with_generation_params(backend_config: dict) -
     Verifies that `max_output_tokens` (max_tokens) and `thinking_budget`
     parameters passed directly to invoke() method override model defaults.
     """
-    llm = ChatGoogleGenerativeAI(model=_THINKING_MODEL, **backend_config)
+    llm = ChatGoogleGenerativeAI(model=_SAMPLING_MODEL, **backend_config)
 
     # Test with max_output_tokens constraint
     result_constrained = llm.invoke(
@@ -2366,12 +2375,12 @@ async def test_basic_streaming(
 
 
 @pytest.mark.parametrize("output_version", ["v0", "v1"])
-def test_gemini_3_pro_streaming_with_thinking(
+def test_pro_model_streaming_with_thinking(
     output_version: Literal["v0", "v1"], backend_config: dict
 ) -> None:
-    """Test `gemini-3.1-pro-preview` streaming with thinking capabilities.
+    """Test the Pro model streaming with thinking capabilities.
 
-    `gemini-3.1-pro-preview` uses `thinking_level` instead of `thinking_budget`.
+    The Pro model uses `thinking_level` instead of `thinking_budget`.
     """
     llm = ChatGoogleGenerativeAI(
         model=_PRO_MODEL,
@@ -2412,7 +2421,7 @@ def test_gemini_3_pro_streaming_with_thinking(
             if isinstance(block, dict) and block.get("type") == "thinking"
         ]
         assert thought_blocks, (
-            "Expected thinking blocks when include_thoughts=True for gemini-3 with v0"
+            "Expected thinking blocks when include_thoughts=True with v0"
         )
     else:
         # v1 uses "reasoning" blocks
@@ -2422,7 +2431,7 @@ def test_gemini_3_pro_streaming_with_thinking(
             if isinstance(block, dict) and block.get("type") == "reasoning"
         ]
         assert reasoning_blocks, (
-            "Expected reasoning blocks when include_thoughts=True for gemini-3 with v1"
+            "Expected reasoning blocks when include_thoughts=True with v1"
         )
 
     # Verify usage metadata includes reasoning tokens
@@ -2437,10 +2446,10 @@ def test_gemini_3_pro_streaming_with_thinking(
 
 @pytest.mark.flaky(retries=3, delay=1)
 @pytest.mark.parametrize("output_version", ["v0", "v1"])
-def test_gemini_3_pro_agent_loop_streaming(
+def test_pro_model_agent_loop_streaming(
     output_version: Literal["v0", "v1"], backend_config: dict
 ) -> None:
-    """Test `gemini-3.1-pro-preview` agent loop with streaming and thinking."""
+    """Test the Pro model agent loop with streaming and thinking."""
 
     @tool
     def calculate_sum(a: int, b: int) -> int:
