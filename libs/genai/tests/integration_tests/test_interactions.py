@@ -26,8 +26,8 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 pytestmark = pytest.mark.flaky(retries=3, delay=1)
 
-_FLASH_MODEL = "gemini-3.8-flash"
-_OVERRIDE_MODEL = "gemini-3.6-flash"
+_MODEL = "gemini-4-hydrogen"
+_OVERRIDE_MODEL = "gemini-4-neon"
 _DEEP_RESEARCH_AGENT = "deep-research-preview-04-2026"
 _VERTEX_INTERACTIONS_LOCATIONS = frozenset({"global", "us", "eu"})
 _YOUTUBE_URL = "https://www.youtube.com/watch?v=GbzEDgcuGJU"
@@ -152,7 +152,7 @@ def compute_vault_code(a: int, b: int) -> str:
 def test_previous_interaction_id_multiturn_conversation(backend_config: dict) -> None:
     """Verify server-side stateful multi-turn via `use_previous_interaction_id`."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         use_previous_interaction_id=True,
         timeout=90,
@@ -188,7 +188,7 @@ async def test_previous_interaction_id_tool_loop_sync_async_stream(
 ) -> None:
     """Verify `use_previous_interaction_id=True` tool loops in sync, async, stream."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         use_previous_interaction_id=True,
         timeout=90,
@@ -250,7 +250,7 @@ def test_env_var_routing_and_per_call_fallback(
 ) -> None:
     """Verify `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` and per-call fallback."""
     monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "true")
-    llm = ChatGoogleGenerativeAI(model=_FLASH_MODEL, timeout=90, **backend_config)
+    llm = ChatGoogleGenerativeAI(model=_MODEL, timeout=90, **backend_config)
     assert llm.use_interactions_api is None
 
     res_int = llm.invoke("Reply with the single word PONG.")
@@ -266,7 +266,7 @@ def test_env_var_routing_and_per_call_fallback(
 
     # Env var false overridden per-call back to Interactions API (with store=True)
     monkeypatch.setenv("LANGCHAIN_GOOGLE_USE_INTERACTIONS_API", "false")
-    llm_off = ChatGoogleGenerativeAI(model=_FLASH_MODEL, timeout=90, **backend_config)
+    llm_off = ChatGoogleGenerativeAI(model=_MODEL, timeout=90, **backend_config)
     res_int2 = llm_off.invoke(
         "Reply with the single word ZING.", use_interactions_api=True, store=True
     )
@@ -278,7 +278,7 @@ def test_env_var_routing_and_per_call_fallback(
 def test_configurable_fields_and_init_chat_model(backend_config: dict) -> None:
     """Verify `configurable_fields` runtime routing and `init_chat_model`."""
     configurable = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL, store=True, timeout=90, **backend_config
+        model=_MODEL, store=True, timeout=90, **backend_config
     ).configurable_fields(
         use_interactions_api=ConfigurableField(id="use_interactions_api"),
         model=ConfigurableField(id="model"),
@@ -310,7 +310,7 @@ def test_configurable_fields_and_init_chat_model(backend_config: dict) -> None:
         return
 
     init_llm = lc_cm.init_chat_model(
-        f"google_genai:{_FLASH_MODEL}",
+        f"google_genai:{_MODEL}",
         use_interactions_api=True,
         store=True,
         timeout=90,
@@ -327,7 +327,7 @@ def test_output_versions_invoke_and_stream(
 ) -> None:
     """Verify non-streaming and streaming across standard `output_version` modes."""
     kwargs: dict[str, Any] = {
-        "model": _FLASH_MODEL,
+        "model": _MODEL,
         "use_interactions_api": True,
         "include_thoughts": True,
         "timeout": 90,
@@ -373,7 +373,7 @@ def test_output_versions_invoke_and_stream(
 async def test_stream_events_v3(backend_config: dict) -> None:
     """Verify LangChain `stream_events` & `astream_events` with `version='v3'`."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         output_version="v1",
         timeout=90,
@@ -407,7 +407,7 @@ def test_builtin_google_search_citations(backend_config: dict) -> None:
         "series is and who created Python, citing official web sources."
     )
     llm_v1 = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         output_version="v1",
         timeout=120,
@@ -444,7 +444,7 @@ def test_builtin_google_search_citations(backend_config: dict) -> None:
 def test_builtin_code_execution(backend_config: dict) -> None:
     """Verify `code_execution` emits v0 code blocks and v1 server tool calls."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         timeout=120,
         **backend_config,
@@ -476,7 +476,7 @@ def test_builtin_code_execution(backend_config: dict) -> None:
 def test_builtin_url_context(backend_config: dict) -> None:
     """Verify built-in `url_context` fetches page content and emits v1 server steps."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         output_version="v1",
         timeout=120,
@@ -494,7 +494,7 @@ def test_builtin_url_context(backend_config: dict) -> None:
 def test_multimodal_image_pdf_audio_and_tool_messages(backend_config: dict) -> None:
     """Verify image (base64 + HTTPS URL), PDF, WAV audio, and media ToolMessages."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         timeout=120,
         **backend_config,
@@ -630,7 +630,7 @@ def test_multimodal_image_pdf_audio_and_tool_messages(backend_config: dict) -> N
 def test_multimodal_youtube_static_and_agentic(backend_config: dict) -> None:
     """Verify YouTube URL understanding in both STATIC and AGENTIC modes."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         timeout=180,
         **backend_config,
@@ -690,7 +690,7 @@ def test_multimodal_youtube_static_and_agentic(backend_config: dict) -> None:
 def test_managed_background_agent_create_and_status(backend_config: dict) -> None:
     """Verify live `CreateAgentInteraction` wire format + status check + cancel."""
     dr_llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         agent=_DEEP_RESEARCH_AGENT,
         agent_config={"thinking_summaries": "auto"},
         background=True,
@@ -730,7 +730,7 @@ def test_managed_background_agent_create_and_status(backend_config: dict) -> Non
 def test_managed_background_agent_full_completion(backend_config: dict) -> None:
     """Full polled end-to-end run of managed `deep-research-preview-04-2026` agent."""
     dr_llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         agent=_DEEP_RESEARCH_AGENT,
         background=True,
         store=True,
@@ -756,7 +756,7 @@ def test_stateful_empty_json_list_tool_result_and_prev_id_metadata(
         return oid
 
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         use_previous_interaction_id=True,
         **backend_config,
@@ -802,7 +802,7 @@ def test_empty_and_signed_empty_ai_message_stateless_replay(
 ) -> None:
     """Stateless replay omits empty and bare-signed-stop `AIMessage` turns cleanly."""
     llm = ChatGoogleGenerativeAI(
-        model=_FLASH_MODEL,
+        model=_MODEL,
         use_interactions_api=True,
         store=False,
         **backend_config,
