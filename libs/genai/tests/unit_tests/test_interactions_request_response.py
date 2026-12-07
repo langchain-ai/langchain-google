@@ -515,8 +515,7 @@ def test_system_input_profile_requires_default_interactions_route(
     [
         ("gemini-4-carbon", True),
         ("gemini-4-neon-001", True),
-        ("gemini-5-test", True),
-        ("gemini-10-test", True),
+        ("gemini-5-test", False),
         ("gemini-4-argon", False),
         ("gemini-4-argon-001", False),
         ("gemini-3.8-flash", False),
@@ -535,8 +534,19 @@ def test_system_input_model_generation(model_name: str, supported: bool) -> None
         any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
         is supported
     )
-    if "-test" in model_name or not supported:
+    if not supported:
         assert not (model.profile or {}).get("mid_conversation_tools")
+
+
+def test_system_input_follows_per_request_model_override() -> None:
+    messages = [
+        HumanMessage("Hi"),
+        AIMessage("Hello"),
+        SystemMessage("New rule"),
+        HumanMessage("Next turn"),
+    ]
+    prep = _prepare_interactions_request(_llm(), messages, model=_SYSTEM_INPUT_MODEL)
+    assert any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
 
 
 def test_assistant_step_order_interleaved_segments_and_signatures() -> None:

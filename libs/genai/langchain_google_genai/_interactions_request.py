@@ -31,7 +31,7 @@ from langchain_core.messages import (
 )
 from langchain_core.messages.content import is_data_content_block
 
-from langchain_google_genai._common import SafetySettingDict
+from langchain_google_genai._common import SafetySettingDict, _default_api_version
 from langchain_google_genai._compat import (
     _MEDIA_PROCESSING_TOOL_NAME,
     _REASONING_BLOCK_TYPES,
@@ -73,6 +73,7 @@ from langchain_google_genai.chat_models import (
     _create_httpx_client,
     _function_call_signatures_from_content,
     _gemini_system_input_block,
+    _get_default_model_profile,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
     _is_rebuilt_tool_call_block,
@@ -3294,24 +3295,23 @@ def _request_supports_system_input(
     """Check whether an Interactions request supports in-place system updates."""
     mk = model_instance.model_kwargs
     effective_model = kwargs.get("model") or mk.get("model") or model_instance.model
-    model_name = _normalize_gemini_model_name(str(effective_model))
-    generation = re.match(r"gemini-(\d+)(?:[.-]|$)", model_name)
+    model_id = re.sub(
+        r"-\d{3}$", "", _normalize_gemini_model_name(str(effective_model))
+    )
     agent = kwargs.get("agent") or model_instance.agent or mk.get("agent")
     agent_config = (
         kwargs.get("agent_config")
         or model_instance.agent_config
         or mk.get("agent_config")
     )
-    client = model_instance.client
     if (
-        client is None
-        or client.vertexai
+        model_instance._use_vertexai  # type: ignore[attr-defined]
         or agent is not None
         or agent_config is not None
         or model_instance.convert_system_message_to_human
-        or generation is None
-        or int(generation[1]) < 4
-        or re.match(r"gemini-4-argon(?:-|$)", model_name)
+        or not _get_default_model_profile(model_id).get(
+            "mid_conversation_system_messages"
+        )
     ):
         return False
     api_version = kwargs.get("api_version") or (
@@ -3320,7 +3320,11 @@ def _request_supports_system_input(
     resolved = _resolve_interactions_api_version(
         model_instance, api_version, per_request_base_url=per_req_base_url
     )
-    return (resolved or client._api_client._http_options.api_version) == "v1beta"
+    # The client is always built from these settings in `validate_environment`
+    default_version = _default_api_version(
+        model_instance.api_version, vertexai=False
+    ) or os.getenv("GOOGLE_GENAI_API_VERSION")
+    return (resolved or default_version) == "v1beta"
 
 
 def _prepare_interactions_request(
