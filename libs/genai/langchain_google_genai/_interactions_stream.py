@@ -32,7 +32,6 @@ from langchain_google_genai._compat import _translate_interactions_v1_message
 from langchain_google_genai._function_utils import _ToolChoiceType
 from langchain_google_genai._interactions_request import (
     _INTERACTION_STATE_KEY,
-    _aprepare_interactions_request,
     _compute_interaction_prefix_hash,
     _InteractionsPreparedRequest,
     _normalize_signature_b64,
@@ -2204,8 +2203,7 @@ async def astream_interactions(
     **kwargs: Any,
 ) -> AsyncGenerator[ChatGenerationChunk, None]:
     """Stream `ChatGenerationChunk`s asynchronously from the Gemini Interactions API."""
-    # Background model runs delegate directly to `agenerate_interactions` so any
-    # external HTTP URLs are fetched asynchronously exactly once.
+    # Background model runs delegate directly to `agenerate_interactions`.
     raw_bg = kwargs.get("background")
     if raw_bg is None:
         raw_bg = (
@@ -2254,7 +2252,7 @@ async def astream_interactions(
         yield gen_cf
         return
 
-    prep = await _aprepare_interactions_request(
+    prep = _prepare_interactions_request(
         model_instance,
         messages,
         stop=stop,

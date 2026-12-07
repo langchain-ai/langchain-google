@@ -258,15 +258,7 @@ _HTTPX_HTTP_ERRORS: tuple[type[BaseException], ...] = _collect_httpx_types("HTTP
 _HTTPX_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = _collect_httpx_types(
     "TimeoutException"
 )
-_HTTPX_REQUEST_ERRORS: tuple[type[BaseException], ...] = _collect_httpx_types(
-    "RequestError"
-)
-_HTTPX_UNSUPPORTED_PROTOCOL_ERRORS: tuple[type[BaseException], ...] = (
-    _collect_httpx_types("UnsupportedProtocol")
-)
 _HTTPX_TIMEOUT_TYPES: tuple[type[Any], ...] = _collect_httpx_types("Timeout")
-_HTTPX_SYNC_CLIENT_TYPES: tuple[type[Any], ...] = _collect_httpx_types("Client")
-_HTTPX_ASYNC_CLIENT_TYPES: tuple[type[Any], ...] = _collect_httpx_types("AsyncClient")
 _HTTPX_SYNC_TRANSPORT_TYPES: tuple[type[Any], ...] = _collect_httpx_types(
     "BaseTransport"
 )

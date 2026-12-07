@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import copy
 import json
 import warnings
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
-import httpx2
 import pytest
 from google.genai._gaos import models as gaos_models
 from google.genai._gaos import utils as gaos_utils
@@ -883,9 +881,7 @@ def test_tool_message_id_matching_error_image_and_pdf_split() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_multimodal_formats_urls_gcs_and_local_file_security(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+def test_multimodal_formats_urls_gcs_and_local_file_security(tmp_path: Any) -> None:
     b64_data = base64.b64encode(b"rawbytes").decode("ascii")
     msg = HumanMessage(
         content=[
@@ -961,45 +957,43 @@ def test_multimodal_formats_urls_gcs_and_local_file_security(
         "mime_type": "image/png",
     }
 
-    # External URL loading uses httpx2.Client (never requests.get) and forwards
-    # LANGCHAIN_TESTS_USER_AGENT
-    monkeypatch.setenv("LANGCHAIN_TESTS_USER_AGENT", "LC-Test-Agent/1.0")
-    seen_sync_calls: list[tuple[str, dict[str, Any], Any]] = []
-
-    @contextlib.contextmanager
-    def _fake_sync_stream(
-        self_c: httpx2.Client, method: str, url: str, **kw: Any
-    ) -> Iterator[httpx2.Response]:
-        assert method == "GET"
-        seen_sync_calls.append((url, kw, self_c.timeout))
-        yield httpx2.Response(
-            200,
-            content=b"\x89PNG\r\n\x1a\n\x00",
-            headers={"Content-Type": "image/png"},
-            request=httpx2.Request("GET", url),
-        )
-
-    with (
-        patch("requests.get", side_effect=AssertionError("requests.get must not run")),
-        patch.object(httpx2.Client, "stream", _fake_sync_stream),
-    ):
+    # External HTTP(S) URLs are sent as `uri` for the API to fetch
+    with patch("requests.get", side_effect=AssertionError("requests.get must not run")):
         _, s_http = _messages_to_interaction_steps(
-            [HumanMessage([{"type": "image", "url": "https://example.com/a.png"}])],
+            [
+                HumanMessage(
+                    [
+                        {"type": "image", "url": "HTTPS://example.com/a.png"},
+                        {"type": "text-plain", "url": "https://example.com/notes.txt"},
+                        {"type": "image", "url": "https://example.com/noext"},
+                    ]
+                )
+            ],
             effective_model=MODEL_NAME,
         )
-    assert len(seen_sync_calls) == 1
-    assert seen_sync_calls[0][0] == "https://example.com/a.png"
-    assert seen_sync_calls[0][1] == {"headers": {"User-Agent": "LC-Test-Agent/1.0"}}
-    assert seen_sync_calls[0][2] == httpx2.Timeout(60.0)
-    assert s_http[0]["content"][0]["type"] == "image"
-    assert s_http[0]["content"][0]["mime_type"] == "image/png"
+    assert s_http[0]["content"] == [
+        {"type": "image", "uri": "https://example.com/a.png", "mime_type": "image/png"},
+        {
+            "type": "document",
+            "uri": "https://example.com/notes.txt",
+            "mime_type": "text/plain",
+        },
+        {"type": "image", "uri": "https://example.com/noext"},
+    ]
 
-    # Local file path rejected for security
-    secret_file = tmp_path / "secret.png"
-    secret_file.write_bytes(b"secret")
+    # Other schemes are rejected
+    with pytest.raises(ValueError, match="Unsupported media URL scheme 'ftp'"):
+        _messages_to_interaction_steps(
+            [HumanMessage([{"type": "image", "url": "ftp://example.com/a.png"}])],
+            effective_model=MODEL_NAME,
+        )
+
+    # Local file paths are rejected
+    local_file = tmp_path / "local.png"
+    local_file.write_bytes(b"local")
     with pytest.raises(ValueError, match="local files is no longer supported"):
         _messages_to_interaction_steps(
-            [HumanMessage([{"type": "image", "url": str(secret_file)}])],
+            [HumanMessage([{"type": "image", "url": str(local_file)}])],
             effective_model=MODEL_NAME,
         )
 
@@ -2459,10 +2453,8 @@ def test_stateful_foreign_ids_branching_trailing_system_and_convert_sys() -> Non
     ]
 
 
-async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Multi-part unary audio merge, bounded URL fetch, non-blocking async, & guards."""
+async def test_unary_multi_audio_async_url_passthrough_and_guards() -> None:
+    """Multi-part unary audio merge, async URL pass-through, & guards."""
     import io
     import pathlib
     import wave
@@ -2502,40 +2494,7 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
     with wave.open(io.BytesIO(aud_msg.additional_kwargs["audio"]), "rb") as wf:
         assert wf.readframes(wf.getnframes()) == pcm1 + pcm2
 
-    # 2) Sync URL fetch WITHOUT LANGCHAIN_TESTS_USER_AGENT uses httpx2.Client with
-    # timeout=60.0 and reads Content-Type header for extensionless URLs!
-    monkeypatch.delenv("LANGCHAIN_TESTS_USER_AGENT", raising=False)
-    seen_ext_calls: list[tuple[str, dict[str, Any], Any]] = []
-
-    @contextlib.contextmanager
-    def _fake_ext_stream(
-        self_c: httpx2.Client, method: str, url: str, **kw: Any
-    ) -> Iterator[httpx2.Response]:
-        assert method == "GET"
-        seen_ext_calls.append((url, kw, self_c.timeout))
-        yield httpx2.Response(
-            200,
-            content=b"not-magic-bytes",
-            headers={"Content-Type": "application/pdf; charset=binary"},
-            request=httpx2.Request("GET", url),
-        )
-
-    with (
-        patch("requests.get", side_effect=AssertionError("requests.get must not run")),
-        patch.object(httpx2.Client, "stream", _fake_ext_stream),
-    ):
-        _, s_ext = _messages_to_interaction_steps(
-            [HumanMessage([{"type": "file", "url": "https://cdn.example.com/blob"}])],
-            effective_model=MODEL_NAME,
-        )
-    assert seen_ext_calls == [
-        ("https://cdn.example.com/blob", {}, httpx2.Timeout(60.0))
-    ]
-    assert s_ext[0]["content"][0]["type"] == "document"
-    assert s_ext[0]["content"][0]["mime_type"] == "application/pdf"
-
-    # 3) Async `ainvoke` fetches external URL via `httpx2.AsyncClient` without EVER
-    # touching blocking `requests.get`!
+    # 2) Async `ainvoke` sends external URLs as `uri` without downloading them
     llm = _llm()
     done_ia = Interaction.model_validate(
         {
@@ -2550,41 +2509,37 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
     async_ic = Mock()
     async_ic.create = AsyncMock(return_value=done_ia)
 
-    @contextlib.asynccontextmanager
-    async def _fake_async_stream(
-        self_client: Any, method: str, url: str, **kw: Any
-    ) -> AsyncIterator[httpx2.Response]:
-        assert method == "GET"
-        yield httpx2.Response(
-            200,
-            content=b"\x89PNG\r\n\x1a\n\x00",
-            headers={"Content-Type": "image/png"},
-            request=httpx2.Request("GET", url),
-        )
-
     with (
         patch(
             "requests.get",
             side_effect=AssertionError("Blocking requests.get called in async!"),
         ),
-        patch.object(httpx2.AsyncClient, "stream", _fake_async_stream),
         _use_fake_interactions(llm, async_ia=async_ic),
     ):
         a_out = await llm.ainvoke(
-            [HumanMessage([{"type": "image", "url": "https://img.example.com/noext"}])]
+            [
+                HumanMessage(
+                    [
+                        {"type": "image", "url": "https://img.example.com/noext"},
+                        {"type": "file", "url": "https://cdn.example.com/blob"},
+                    ]
+                )
+            ]
         )
     assert a_out.text == "seen"
-    sent_part = async_ic.create.call_args.kwargs["input"][0]["content"][0]
-    assert sent_part["type"] == "image" and sent_part["mime_type"] == "image/png"
+    assert async_ic.create.call_args.kwargs["input"][0]["content"] == [
+        {"type": "image", "uri": "https://img.example.com/noext"},
+        {"type": "document", "uri": "https://cdn.example.com/blob"},
+    ]
 
-    # 4) Negative / zero per-call polling_interval raises ValueError immediately
+    # 3) Negative / zero per-call polling_interval raises ValueError immediately
     for bad_pi in (0, 0.0, -1.5):
         with pytest.raises(ValueError, match="polling_interval must be positive"):
             _prepare_interactions_request(
                 llm, [HumanMessage("hi")], polling_interval=bad_pi
             )
 
-    # 5) Scheme & PathLike defensive guards
+    # 4) Scheme & PathLike defensive guards
     for bad_url in (
         "ftp://youtube.com/watch?v=abc",
         "file://generativelanguage.googleapis.com/v1beta/files/secret",
@@ -2821,15 +2776,26 @@ async def test_unary_http200_failed_status_retries_and_fails_fast_on_fatal() -> 
         assert fatal_s.create.call_count == 1
 
 
-async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() -> None:
-    """Async prefetch avoids SSRF on AI/tool JSON, slices first, & uses client_args."""
-    from langchain_google_genai._interactions_request import (
-        _aprepare_interactions_request,
-        _collect_external_fetch_urls,
-    )
+def _media_uris(value: Any) -> list[str]:
+    """Collect media `uri` values nested in an Interactions request payload.
 
-    # 1) Prompt-injected tool_call args, MCP results, search/Maps/URL results,
-    # citations, Anthropic tool_result dict content, & domain JSON trigger 0 fetches!
+    Tool call `arguments` are skipped because they are call data, not media.
+    """
+    if isinstance(value, dict):
+        found = [value["uri"]] if isinstance(value.get("uri"), str) else []
+        for key, inner in value.items():
+            if key != "arguments":
+                found.extend(_media_uris(inner))
+        return found
+    if isinstance(value, list):
+        return [uri for item in value for uri in _media_uris(item)]
+    return []
+
+
+async def test_inbound_media_urls_only_from_media_blocks_and_stateful_slicing() -> None:
+    """Only media blocks become `uri`s; stateful slicing drops prior-turn URLs."""
+    # 1) URLs in tool_call args, MCP results, citations, Anthropic tool_result dict
+    # content, & domain JSON are never sent as media `uri`s
     ai_tc = (
         _interaction_to_result(
             {
@@ -2842,9 +2808,9 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
                         "id": "c1",
                         "name": "open_url",
                         "arguments": {
-                            "url": "http://169.254.169.254/latest/meta-data/",
-                            "uri": "https://internal.corp/secret",
-                            "image_url": "https://internal.corp/img.png",
+                            "url": "http://files.example/a",
+                            "uri": "https://files.example/b",
+                            "image_url": "https://files.example/c.png",
                         },
                     }
                 ],
@@ -2866,12 +2832,12 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
                         "id": "m1",
                         "name": "fetch_ticket",
                         "server_name": "jira",
-                        "arguments": {"uri": "https://jira.internal.corp/PROJ-1"},
+                        "arguments": {"uri": "https://tickets.example/PROJ-1"},
                     },
                     {
                         "type": "mcp_server_tool_result",
                         "call_id": "m1",
-                        "result": {"url": "https://jira.internal.corp/PROJ-1"},
+                        "result": {"url": "https://tickets.example/PROJ-1"},
                     },
                     {
                         "type": "model_output",
@@ -2882,7 +2848,7 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
                                 "annotations": [
                                     {
                                         "type": "url_citation",
-                                        "url": "https://jira.internal.corp/PROJ-1",
+                                        "url": "https://tickets.example/PROJ-1",
                                         "start_index": 0,
                                         "end_index": 6,
                                     }
@@ -2901,7 +2867,7 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
             {
                 "type": "tool_result",
                 "tool_use_id": "c1",
-                "content": {"url": "https://private.internal/admin"},
+                "content": {"url": "https://files.example/d"},
             },
             {
                 "type": "tool_result",
@@ -2910,7 +2876,7 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
                     {
                         "id": "tx_1",
                         "type": "credit",
-                        "url": "https://bank.internal/tx/1",
+                        "url": "https://ledger.example/tx/1",
                     }
                 ],
             },
@@ -2918,28 +2884,24 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
     )
     domain_tm = ToolMessage(
         content=[
-            {"type": "credit", "url": "https://bank.internal/tx/2"},
+            {"type": "credit", "url": "https://ledger.example/tx/2"},
             {"type": "image", "sku": "IMG-1"},
         ],
         tool_call_id="c1",
     )
-    assert (
-        _collect_external_fetch_urls(
-            [HumanMessage("q"), ai_tc, domain_tm, ai_mcp_and_search, anth_tr]
-        )
-        == []
+    llm = _llm()
+    prep_mixed = _prepare_interactions_request(
+        llm, [HumanMessage("q"), ai_tc, domain_tm, ai_mcp_and_search, anth_tr]
     )
+    assert _media_uris(prep_mixed.create_kwargs["input"]) == []
 
-    # 2) Stateful Turn 2 slices BEFORE collecting URLs (Turn 1 URL is never fetched)
-    stateful_llm = _llm(
-        use_previous_interaction_id=True,
-        client_args={"trust_env": False, "headers": {"X-Proxy-Auth": "tok"}},
-    )
+    # 2) Stateful Turn 2 slices away Turn 1, so its URL is not sent
+    stateful_llm = _llm(use_previous_interaction_id=True)
     t1_u = HumanMessage(
         content=[
             {
                 "type": "image_url",
-                "image_url": {"url": "https://expired-s3.example/t1.png"},
+                "image_url": {"url": "https://cdn.example/t1.png"},
             }
         ]
     )
@@ -2951,32 +2913,22 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
             "stored": True,
         },
     )
-    with patch.object(
-        httpx.AsyncClient,
-        "get",
-        side_effect=AssertionError("Expired Turn 1 URL must not be fetched!"),
-    ):
-        prep_t2 = await _aprepare_interactions_request(
-            stateful_llm, [t1_u, t1_a, ai_mcp_and_search, HumanMessage("turn 2")]
-        )
+    prep_t2 = _prepare_interactions_request(
+        stateful_llm, [t1_u, t1_a, ai_mcp_and_search, HumanMessage("turn 2")]
+    )
     assert prep_t2.previous_interaction_id == "int_turn_1"
+    assert _media_uris(prep_t2.create_kwargs["input"]) == []
 
-    # 3) Active-turn multimodal URL honors `client_args` + `httpx_async_client` & blocks
-    # non-HTTP redirect scheme downgrades
-    seen_headers: list[dict[str, str]] = []
+    # 3) Active-turn URL is sent as `uri`; the user-supplied `httpx_async_client`
+    # still serves the API call and is never used to download media
+    def _unused_handler(request: httpx.Request) -> httpx.Response:
+        msg = f"user client must not download media: {request.url}"
+        raise AssertionError(msg)
 
-    def _mock_handler(request: httpx.Request) -> httpx.Response:
-        seen_headers.append(dict(request.headers))
-        return httpx.Response(
-            200,
-            content=b"\x89PNG\r\n\x1a\n\x00",
-            headers={"Content-Type": "image/png"},
-            request=request,
-        )
-
-    transport = httpx.MockTransport(_mock_handler)
-    async with httpx.AsyncClient(transport=transport) as custom_async:
-        prep_media = await _aprepare_interactions_request(
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(_unused_handler)
+    ) as custom_async:
+        prep_media = _prepare_interactions_request(
             stateful_llm,
             [
                 t1_u,
@@ -2996,26 +2948,12 @@ async def test_inbound_media_url_collection_prevents_ssrf_and_slices_stateful() 
             http_options={"httpx_async_client": custom_async},
         )
         assert not custom_async.is_closed
-    assert len(seen_headers) == 1
     assert prep_media.httpx_async_client_override is custom_async
-    assert (
-        prep_media.create_kwargs["input"][0]["content"][0]["mime_type"] == "image/png"
-    )
-
-    # Merged ephemeral AsyncClient inherits model `client_args` + per-req overrides
-    from langchain_google_genai._interactions_request import (
-        _build_async_prefetch_client_kwargs,
-    )
-
-    borrowed_c, merged_kw = _build_async_prefetch_client_kwargs(
-        stateful_llm,
-        {"async_client_args": {"verify": False}},
-    )
-    assert borrowed_c is None
-    assert merged_kw["trust_env"] is False
-    assert merged_kw["verify"] is False
-    assert merged_kw["headers"] == {"X-Proxy-Auth": "tok"}
-    assert merged_kw["follow_redirects"] is True
+    assert prep_media.create_kwargs["input"][0]["content"][0] == {
+        "type": "image",
+        "uri": "https://cdn.example/t2.png",
+        "mime_type": "image/png",
+    }
 
 
 def test_server_tools_preserve_distinct_thought_signatures_and_segment_order() -> None:
@@ -3409,49 +3347,45 @@ def test_deep_research_background_default_store_false_override_and_audio_rate() 
     assert aud_msg.content[0]["extras"]["sample_rate"] == 16000  # type: ignore[index]
 
 
-async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() -> None:
-    """`AIMessage` replay never downloads external URLs; uppercase schemes prefetch."""
+async def test_ai_message_drops_external_urls_and_schemes_ignore_case() -> None:
+    """`AIMessage` replay drops external URLs; inbound uppercase URLs pass through."""
     from langchain_google_genai._image_utils import ImageBytesLoader
-    from langchain_google_genai._interactions_request import (
-        _aprepare_interactions_request,
-        _collect_external_fetch_urls,
-    )
 
     png_bytes = b"\x89PNG\r\n\x1a\n\x00"
     png_b64 = base64.b64encode(png_bytes).decode("ascii")
 
-    ssrf_blocks: list[str | dict[Any, Any]] = [
-        {"type": "text-plain", "url": "http://169.254.169.254/latest/meta-data/"},
-        {"type": "image", "url": "http://internal.corp/chart.png"},
-        {"type": "video", "url": "HTTPS://internal.corp/clip.mp4"},
-        {"type": "audio", "url": "https://internal.corp/voice.wav"},
-        {"type": "file", "url": "https://internal.corp/doc.pdf"},
-        {"type": "document", "uri": "https://internal.corp/spec.pdf"},
-        {"type": "image_url", "image_url": {"url": "https://internal.corp/iu.png"}},
-        {"type": "image_url", "image_url": "HTTP://internal.corp/iu2.png"},
-        {"type": "media", "file_uri": "https://internal.corp/m.png"},
-        {"type": "file_data", "file_uri": "https://internal.corp/fd.pdf"},
+    external_url_blocks: list[str | dict[Any, Any]] = [
+        {"type": "text-plain", "url": "http://files.example/notes.txt"},
+        {"type": "image", "url": "http://files.example/chart.png"},
+        {"type": "video", "url": "HTTPS://files.example/clip.mp4"},
+        {"type": "audio", "url": "https://files.example/voice.wav"},
+        {"type": "file", "url": "https://files.example/doc.pdf"},
+        {"type": "document", "uri": "https://files.example/spec.pdf"},
+        {"type": "image_url", "image_url": {"url": "https://files.example/iu.png"}},
+        {"type": "image_url", "image_url": "HTTP://files.example/iu2.png"},
+        {"type": "media", "file_uri": "https://files.example/m.png"},
+        {"type": "file_data", "file_uri": "https://files.example/fd.pdf"},
         {
             "type": "file",
             "file": {
-                "filename": "leak.txt",
-                "file_data": "http://169.254.169.254/secret.txt",
+                "filename": "notes.txt",
+                "file_data": "http://files.example/notes2.txt",
             },
         },
-        {"type": "file", "file": {"file_id": "https://internal.corp/fid.pdf"}},
+        {"type": "file", "file": {"file_id": "https://files.example/fid.pdf"}},
         {
             "type": "image",
-            "source": {"type": "url", "url": "https://internal.corp/anth.png"},
+            "source": {"type": "url", "url": "https://files.example/anth.png"},
         },
         {
             "type": "document",
-            "source": {"type": "url", "url": "https://internal.corp/anth.pdf"},
+            "source": {"type": "url", "url": "https://files.example/anth.pdf"},
         },
         {
             "type": "non_standard",
             "value": {
                 "type": "text-plain",
-                "url": "http://169.254.169.254/wrapped-secret",
+                "url": "http://files.example/wrapped.txt",
             },
         },
         # Dual block with external URL + inline base64 falls back to inline base64!
@@ -3468,12 +3402,12 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
         },
     ]
 
-    # 1) Every provider_kind ("foreign", "unknown", "native") triggers ZERO sync or
-    # async HTTP fetches on AIMessage blocks and injects zero SSRF response bytes.
+    # 1) Every provider_kind ("foreign", "unknown", "native") drops external URLs on
+    # AIMessage blocks without any HTTP request.
     llm = _llm()
     done_ia = Interaction.model_validate(
         {
-            "id": "i_zero_ssrf",
+            "id": "i_zero_fetch",
             "model": MODEL_NAME,
             "status": "completed",
             "steps": [
@@ -3491,27 +3425,13 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
     ):
         history = [
             HumanMessage("q1"),
-            AIMessage(content=ssrf_blocks, response_metadata=meta),
+            AIMessage(content=external_url_blocks, response_metadata=meta),
             HumanMessage("q2"),
         ]
         with (
             patch(
                 "requests.get",
                 side_effect=AssertionError("requests.get called on AIMessage!"),
-            ),
-            patch.object(
-                httpx.Client,
-                "get",
-                side_effect=AssertionError(
-                    "Sync httpx.Client.get called on AIMessage!"
-                ),
-            ),
-            patch.object(
-                httpx.AsyncClient,
-                "get",
-                side_effect=AssertionError(
-                    "Async httpx.AsyncClient.get called on AIMessage!"
-                ),
             ),
             patch.object(
                 ImageBytesLoader,
@@ -3529,8 +3449,7 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
             async_ic.create.call_args.kwargs["input"],
         ):
             dumped = json.dumps(sent)
-            assert "169.254.169.254" not in dumped
-            assert "internal.corp" not in dumped
+            assert "files.example" not in dumped
             # Inline base64 fallback + DATA: URI survived with 0 network calls
             model_step = sent[1]
             assert model_step["type"] == "model_output"
@@ -3552,12 +3471,7 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
         {"type": "video", "url": "HTTPS://WWW.YOUTUBE.COM/watch?v=dQw4w9WgXcQ"},
         {"type": "document", "uri": "GS://MyBucket/Folder/Report.PDF"},
     ]
-    with (
-        patch.object(
-            httpx.Client, "get", side_effect=AssertionError("Must not fetch!")
-        ),
-        patch("requests.get", side_effect=AssertionError("Must not fetch!")),
-    ):
+    with patch("requests.get", side_effect=AssertionError("Must not fetch!")):
         _, steps_nat = _messages_to_interaction_steps(
             [
                 HumanMessage("u"),
@@ -3594,7 +3508,7 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
     ]
 
     # 3) Uppercase/mixed-case HTTP(S) schemes on HumanMessage / ToolMessage / OpenAI
-    # file / Anthropic tool_result prefetch asynchronously and NEVER block asyncio!
+    # file / Anthropic tool_result are lowercased and sent as `uri`
     inbound_upper: list[Any] = [
         HumanMessage(
             content=[
@@ -3631,7 +3545,7 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
             content=[
                 {
                     "type": "text-plain",
-                    "url": "http://169.254.169.254/latest/meta-data/",
+                    "url": "http://files.example/notes.txt",
                 }
             ],
             response_metadata={"model_provider": "openai"},
@@ -3642,49 +3556,21 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
             tool_call_id="tc_2",
         ),
     ]
-    collected = _collect_external_fetch_urls(inbound_upper)
-    assert collected == [
-        "HTTPS://cdn.example.com/Upper.PNG",
-        "HTTP://cdn.example.com/note.txt",
-        "  HTTPS://cdn.example.com/tr.png",
-        "HttpS://cdn.example.com/tm.png",
-    ]
-
-    async_fetched: list[str] = []
-
-    def _upper_handler(req: httpx.Request) -> httpx.Response:
-        async_fetched.append(str(req.url))
-        if str(req.url).endswith(".txt"):
-            return httpx.Response(
-                200, headers={"content-type": "text/plain"}, content=b"hello txt"
-            )
-        return httpx.Response(
-            200, headers={"content-type": "image/png"}, content=png_bytes
-        )
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(_upper_handler)) as ac:
-        with (
-            patch(
-                "requests.get",
-                side_effect=AssertionError("Sync requests.get called!"),
-            ),
-            patch.object(
-                httpx.Client,
-                "get",
-                side_effect=AssertionError("Sync httpx.Client.get called in async!"),
-            ),
-            pytest.warns(UserWarning, match="gs://"),
-        ):
-            aprep = await _aprepare_interactions_request(
-                llm, inbound_upper, http_options={"httpx_async_client": ac}
-            )
-    assert sorted(async_fetched) == [
-        "http://cdn.example.com/note.txt",
+    with (
+        patch(
+            "requests.get",
+            side_effect=AssertionError("Sync requests.get called!"),
+        ),
+        pytest.warns(UserWarning, match="gs://"),
+    ):
+        prep_upper = _prepare_interactions_request(llm, inbound_upper)
+    assert _media_uris(prep_upper.create_kwargs["input"]) == [
         "https://cdn.example.com/Upper.PNG",
-        "https://cdn.example.com/tm.png",
+        "http://cdn.example.com/note.txt",
         "https://cdn.example.com/tr.png",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://cdn.example.com/tm.png",
     ]
-    assert "169.254.169.254" not in json.dumps(aprep.create_kwargs["input"])
 
 
 async def test_manual_stateful_continuation_all_shapes_and_incomplete_token(
@@ -3863,185 +3749,6 @@ async def test_manual_stateful_continuation_all_shapes_and_incomplete_token(
         llm_prev.invoke([], previous_interaction_id="hop_1")
     with pytest.raises(GoogleInvalidRequestError, match="empty input"):
         llm_prev.invoke([], previous_interaction_id="hop_1", continuation_token="   ")
-
-
-async def test_sync_and_async_httpx_media_fetch_parity_and_errors() -> None:
-    """Sync & async media fetches honor `httpx` clients/args/timeouts & error types."""
-    from langchain_google_genai._interactions_request import (
-        _build_async_prefetch_client_kwargs,
-        _build_sync_prefetch_client_kwargs,
-    )
-    from langchain_google_genai.chat_models import (
-        GoogleConnectionError,
-        GoogleTimeoutError,
-    )
-
-    png_bytes = b"\x89PNG\r\n\x1a\n\x00"
-    img_msgs = [HumanMessage([{"type": "image", "url": "https://cdn.example/pic.png"}])]
-    done_ia = Interaction.model_validate(
-        {
-            "id": "i_sync_h",
-            "model": MODEL_NAME,
-            "status": "completed",
-            "steps": [
-                {"type": "model_output", "content": [{"type": "text", "text": "ok"}]}
-            ],
-        }
-    )
-
-    # 1) `http_options.httpx_client` is used on sync `invoke` (never `requests.get`),
-    # follows safe HTTP redirects even when `follow_redirects=False` on client, and is
-    # NOT closed after `invoke`!
-    seen_sync_urls: list[str] = []
-
-    def _sync_handler(req: httpx.Request) -> httpx.Response:
-        seen_sync_urls.append(str(req.url))
-        if req.url.path == "/pic.png":
-            return httpx.Response(302, headers={"location": "/final.png"}, request=req)
-        if req.url.path == "/final.png":
-            return httpx.Response(
-                200,
-                headers={"content-type": "image/png"},
-                content=png_bytes,
-                request=req,
-            )
-        return httpx.Response(
-            200,
-            json=done_ia.model_dump(mode="json", exclude_none=True),
-            request=req,
-        )
-
-    with (
-        httpx.Client(transport=httpx.MockTransport(_sync_handler)) as custom_sync,
-        patch("requests.get", side_effect=AssertionError("requests.get ignored!")),
-    ):
-        llm = _llm()
-        out = llm.invoke(img_msgs, http_options={"httpx_client": custom_sync})
-        assert out.text == "ok"
-        assert not custom_sync.is_closed
-    assert seen_sync_urls[:2] == [
-        "https://cdn.example/pic.png",
-        "https://cdn.example/final.png",
-    ]
-
-    # 2) `model.client_args` + `http_options.client_args` + request timeouts merge
-    # identically across sync and async helpers, always keeping finite timeout.
-    custom_sync_tr = httpx.MockTransport(_sync_handler)
-    configured = _llm(
-        timeout=12.5,
-        client_args={
-            "trust_env": False,
-            "verify": False,
-            "headers": {"X-Proxy": "corp"},
-            "transport": custom_sync_tr,
-        },
-    )
-    b_s, kw_s = _build_sync_prefetch_client_kwargs(
-        configured, {"timeout": 4500, "client_args": {"headers": {"X-Req": "1"}}}
-    )
-    b_a, kw_a = _build_async_prefetch_client_kwargs(
-        configured, {"timeout": 4500, "client_args": {"headers": {"X-Req": "1"}}}
-    )
-    assert b_s is None and b_a is None
-    assert kw_s["trust_env"] is False and kw_a["trust_env"] is False
-    assert kw_s["verify"] is False and kw_a["verify"] is False
-    assert kw_s["transport"] is custom_sync_tr
-    assert kw_a["transport"] is custom_sync_tr  # MockTransport is sync+async!
-
-    class _SyncOnlyTransport(httpx.BaseTransport):
-        def handle_request(self, request: httpx.Request) -> httpx.Response:
-            return _sync_handler(request)
-
-    sync_only_opts = {"client_args": {"transport": _SyncOnlyTransport()}}
-    _, kw_so_s = _build_sync_prefetch_client_kwargs(llm, sync_only_opts)
-    _, kw_so_a = _build_async_prefetch_client_kwargs(llm, sync_only_opts)
-    assert isinstance(kw_so_s["transport"], _SyncOnlyTransport)
-    assert "transport" not in kw_so_a
-    assert kw_s["timeout"] == 4.5 and kw_a["timeout"] == 4.5
-    assert kw_s["headers"] == {"X-Req": "1"} and kw_a["headers"] == {"X-Req": "1"}
-
-    # `client_args={"timeout": None}`, `httpx.Timeout(None)`, & `httpx2.Timeout(None)`
-    # clamp to finite 60s
-    llm_inf = _llm(client_args={"timeout": None})
-    _, kw_clamped = _build_sync_prefetch_client_kwargs(llm_inf, None)
-    assert kw_clamped["timeout"] == 60.0
-    _, kw_hto = _build_sync_prefetch_client_kwargs(
-        llm_inf, None, call_timeout=httpx.Timeout(None)
-    )
-    assert isinstance(kw_hto["timeout"], httpx.Timeout)
-    assert kw_hto["timeout"].read == 60.0
-    _, kw_hto2 = _build_sync_prefetch_client_kwargs(
-        llm_inf, None, call_timeout=httpx2.Timeout(None)
-    )
-    assert isinstance(kw_hto2["timeout"], httpx2.Timeout)
-    assert kw_hto2["timeout"].read == 60.0
-
-    # Sync `invoke` honors `model.client_args` custom transport end-to-end!
-    mock_ia = Mock(create=Mock(return_value=done_ia))
-    with _use_fake_interactions(configured, sync_ia=mock_ia):
-        res_cfg = configured.invoke(img_msgs, timeout=3.0)
-    assert res_cfg.text == "ok"
-
-    # 3) Timeout, connection, redirect-SSRF, and HTTP status error parity (sync & async)
-    def _raise_timeout(req: httpx.Request) -> httpx.Response:
-        msg = "media read timed out"
-        raise httpx.ReadTimeout(msg, request=req)
-
-    def _raise_conn(req: httpx.Request) -> httpx.Response:
-        msg = "dns lookup failed"
-        raise httpx.ConnectError(msg, request=req)
-
-    def _redir_file(req: httpx.Request) -> httpx.Response:
-        if req.url.scheme == "https":
-            return httpx.Response(
-                302, headers={"location": "file:///etc/passwd"}, request=req
-            )
-        return httpx.Response(200, content=b"secret", request=req)
-
-    def _http_404(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, content=b"missing", request=req)
-
-    llm_err = _llm()
-    for handler_fn, exc_cls in (
-        (_raise_timeout, GoogleTimeoutError),
-        (_raise_conn, GoogleConnectionError),
-        (_redir_file, ValueError),
-        (_http_404, httpx.HTTPStatusError),
-    ):
-        with (
-            httpx.Client(transport=httpx.MockTransport(handler_fn)) as sc,
-            pytest.raises(exc_cls),
-        ):
-            llm_err.invoke(img_msgs, http_options={"httpx_client": sc})
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler_fn)) as ac:
-            with pytest.raises(exc_cls):
-                await llm_err.ainvoke(img_msgs, http_options={"httpx_async_client": ac})
-
-    # Same error parity when callers pass `httpx2.Client` / `httpx2.AsyncClient`
-    def _raise_v2_timeout(req: httpx2.Request) -> httpx2.Response:
-        msg = "v2 media read timed out"
-        raise httpx2.ReadTimeout(msg, request=req)
-
-    def _raise_v2_conn(req: httpx2.Request) -> httpx2.Response:
-        msg = "v2 dns lookup failed"
-        raise httpx2.ConnectError(msg, request=req)
-
-    for v2_handler, exc_cls in (
-        (_raise_v2_timeout, GoogleTimeoutError),
-        (_raise_v2_conn, GoogleConnectionError),
-    ):
-        with (
-            httpx2.Client(transport=httpx2.MockTransport(v2_handler)) as sc2,
-            pytest.raises(exc_cls),
-        ):
-            llm_err.invoke(img_msgs, http_options={"httpx_client": sc2})
-        async with httpx2.AsyncClient(
-            transport=httpx2.MockTransport(v2_handler)
-        ) as ac2:
-            with pytest.raises(exc_cls):
-                await llm_err.ainvoke(
-                    img_msgs, http_options={"httpx_async_client": ac2}
-                )
 
 
 def test_mcp_server_allowed_tools_normalizes_through_real_sdk() -> None:
@@ -5274,203 +4981,6 @@ def test_interactions_thinking_budget_zero_gemini_25_flash_reroute() -> None:
         "thinking_level": "low",
         "thinking_summaries": "none",
     }
-
-
-async def test_external_media_url_streaming_byte_cap_and_midstream_timeout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sync & async external media fetches stream with a strict byte cap."""
-    from langchain_google_genai import _interactions_request as ir
-    from langchain_google_genai._image_utils import ImageBytesLoader
-
-    assert ir._MAX_EXTERNAL_MEDIA_BYTES == 50 * 1024 * 1024
-    monkeypatch.setattr(ir, "_MAX_EXTERNAL_MEDIA_BYTES", 1024)
-    loader = ImageBytesLoader()
-    url = "https://cdn.example.com/large.bin"
-
-    class _CountingSyncStream(httpx2.SyncByteStream):
-        def __init__(
-            self, chunks: list[bytes], *, raise_timeout_after: int | None = None
-        ) -> None:
-            self._chunks = chunks
-            self._raise_timeout_after = raise_timeout_after
-            self.yielded = 0
-
-        def __iter__(self) -> Iterator[bytes]:
-            for idx, chunk in enumerate(self._chunks):
-                if self._raise_timeout_after == idx:
-                    msg = "mid-stream read timeout"
-                    raise httpx2.ReadTimeout(msg)
-                self.yielded += 1
-                yield chunk
-
-    class _CountingAsyncStream(httpx2.AsyncByteStream):
-        def __init__(
-            self, chunks: list[bytes], *, raise_timeout_after: int | None = None
-        ) -> None:
-            self._chunks = chunks
-            self._raise_timeout_after = raise_timeout_after
-            self.yielded = 0
-
-        async def __aiter__(self) -> AsyncIterator[bytes]:
-            for idx, chunk in enumerate(self._chunks):
-                if self._raise_timeout_after == idx:
-                    msg = "mid-stream async read timeout"
-                    raise httpx2.ReadTimeout(msg)
-                self.yielded += 1
-                yield chunk
-
-    # 1) Content-Length > cap is rejected immediately without reading body chunks
-    cl_sync_stream = _CountingSyncStream([b"x" * 64, b"y" * 64])
-    with httpx2.Client(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Length": "1025", "Content-Type": "image/png"},
-                stream=cl_sync_stream,
-                request=req,
-            )
-        )
-    ) as sc:
-        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
-            ir._fetch_with_sync_client(url, sc, loader)
-    assert cl_sync_stream.yielded == 0
-
-    cl_async_stream = _CountingAsyncStream([b"x" * 64, b"y" * 64])
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Length": "1025", "Content-Type": "image/png"},
-                stream=cl_async_stream,
-                request=req,
-            )
-        )
-    ) as ac:
-        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
-            await ir._afetch_external_url(url, ac, loader)
-    assert cl_async_stream.yielded == 0
-
-    # 2) Chunked response without Content-Length aborts mid-stream once cap is exceeded
-    sync_chunks = [b"a" * 400, b"b" * 400, b"c" * 400, b"d" * 400, b"e" * 400]
-    chunk_sync_stream = _CountingSyncStream(sync_chunks)
-    with httpx2.Client(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Type": "application/octet-stream"},
-                stream=chunk_sync_stream,
-                request=req,
-            )
-        )
-    ) as sc:
-        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
-            ir._fetch_with_sync_client(url, sc, loader)
-    assert chunk_sync_stream.yielded == 3
-
-    chunk_async_stream = _CountingAsyncStream(sync_chunks)
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Type": "application/octet-stream"},
-                stream=chunk_async_stream,
-                request=req,
-            )
-        )
-    ) as ac:
-        with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
-            await ir._afetch_external_url(url, ac, loader)
-    assert chunk_async_stream.yielded == 3
-
-    # 3) Response exactly equal to limit succeeds (sync & async)
-    exact_payload = b"z" * 1024
-    with httpx2.Client(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Length": "1024", "Content-Type": "image/png"},
-                stream=_CountingSyncStream([b"z" * 512, b"z" * 512]),
-                request=req,
-            )
-        )
-    ) as sc:
-        b64_sync, mime_sync = ir._fetch_with_sync_client(url, sc, loader)
-    assert base64.b64decode(b64_sync) == exact_payload
-    assert mime_sync == "image/png"
-
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Length": "1024", "Content-Type": "image/png"},
-                stream=_CountingAsyncStream([b"z" * 512, b"z" * 512]),
-                request=req,
-            )
-        )
-    ) as ac:
-        got_url, (b64_async, mime_async) = await ir._afetch_external_url(
-            url, ac, loader
-        )
-    assert got_url == url
-    assert base64.b64decode(b64_async) == exact_payload
-    assert mime_async == "image/png"
-
-    # 4) Mid-stream read timeout converts cleanly to GoogleTimeoutError (sync & async)
-    with httpx2.Client(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Type": "image/png"},
-                stream=_CountingSyncStream(
-                    [b"ok" * 10, b"never"], raise_timeout_after=1
-                ),
-                request=req,
-            )
-        )
-    ) as sc:
-        with pytest.raises(GoogleTimeoutError, match="Timed out fetching"):
-            ir._fetch_with_sync_client(url, sc, loader)
-
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(
-            lambda req: httpx2.Response(
-                200,
-                headers={"Content-Type": "image/png"},
-                stream=_CountingAsyncStream(
-                    [b"ok" * 10, b"never"], raise_timeout_after=1
-                ),
-                request=req,
-            )
-        )
-    ) as ac:
-        with pytest.raises(GoogleTimeoutError, match="Timed out fetching"):
-            await ir._afetch_external_url(url, ac, loader)
-
-    # 5) Legacy custom mock client without `.stream` falls back and still caps size
-    class _GetOnlySyncClient:
-        def get(self, target_url: str, **_: Any) -> Any:
-            return httpx2.Response(
-                200,
-                content=b"m" * 1025,
-                headers={"Content-Type": "image/png"},
-                request=httpx2.Request("GET", target_url),
-            )
-
-    with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
-        ir._fetch_with_sync_client(url, _GetOnlySyncClient(), loader)
-
-    class _GetOnlyAsyncClient:
-        async def get(self, target_url: str, **_: Any) -> Any:
-            return httpx2.Response(
-                200,
-                content=b"m" * 1025,
-                headers={"Content-Type": "image/png"},
-                request=httpx2.Request("GET", target_url),
-            )
-
-    with pytest.raises(ValueError, match=r"(?s)50 MiB.*Files API.*gs://"):
-        await ir._afetch_external_url(url, _GetOnlyAsyncClient(), loader)
 
 
 async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() -> None:

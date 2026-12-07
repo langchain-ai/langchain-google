@@ -35,7 +35,6 @@ from langchain_google_genai._compat import _translate_interactions_v1_message
 from langchain_google_genai._function_utils import _ToolChoiceType
 from langchain_google_genai._interactions_request import (
     _INTERACTION_STATE_KEY,
-    _aprepare_interactions_request,
     _compute_interaction_prefix_hash,
     _normalize_signature_b64,
     _prepare_interactions_request,
@@ -1469,7 +1468,7 @@ async def agenerate_interactions(
     **kwargs: Any,
 ) -> ChatResult:
     """Execute an async request (including background polling) via Interactions."""
-    prep = await _aprepare_interactions_request(
+    prep = _prepare_interactions_request(
         model_instance,
         messages,
         stop=stop,

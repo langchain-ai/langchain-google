@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import copy
 import enum
@@ -39,7 +38,10 @@ from langchain_google_genai._compat import (
     _ModelProviderKind,
 )
 from langchain_google_genai._function_utils import _ToolChoiceType
-from langchain_google_genai._image_utils import ImageBytesLoader, Route
+from langchain_google_genai._image_utils import (
+    ImageBytesLoader,
+    Route,
+)
 from langchain_google_genai._interactions_tools import (
     _HAS_NATIVE_CONTINUATION_TOKEN,
     _build_interactions_generation_config,
@@ -54,30 +56,19 @@ from langchain_google_genai._interactions_tools import (
 )
 from langchain_google_genai.chat_models import (
     _FUNCTION_CALL_THOUGHT_SIGNATURES_MAP_KEY,
-    _HTTPX_ASYNC_CLIENT_TYPES,
-    _HTTPX_ASYNC_TRANSPORT_TYPES,
-    _HTTPX_REQUEST_ERRORS,
-    _HTTPX_SYNC_CLIENT_TYPES,
-    _HTTPX_SYNC_TRANSPORT_TYPES,
-    _HTTPX_TIMEOUT_ERRORS,
     _HTTPX_TIMEOUT_TYPES,
-    _HTTPX_UNSUPPORTED_PROTOCOL_ERRORS,
     _INTERACTIONS_AUTO_MODEL_PREFIXES,
     _PROVIDER_RESOLVED_HOSTS,
     ChatGoogleGenerativeAI,
     ChatGoogleGenerativeAIError,
-    GoogleConnectionError,
     GoogleInvalidRequestError,
-    GoogleTimeoutError,
     _block_signature,
-    _create_httpx_client,
     _function_call_signatures_from_content,
     _gemini_system_input_block,
     _get_default_model_profile,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
     _is_rebuilt_tool_call_block,
-    _merge_ephemeral_httpx_kwargs,
     _normalize_gemini_model_name,
     _serving_model,
     _uses_fixed_sampling_and_disallows_prefill,
@@ -87,7 +78,6 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_INTERACTIONS_TIMEOUT_S = 600.0
 _DEFAULT_POLLING_INTERVAL_S = 2.0
-_MAX_EXTERNAL_MEDIA_BYTES = 50 * 1024 * 1024  # 50 MiB
 _INTERACTION_STATE_KEY = "__gemini_interaction_state__"
 _SystemHashMode = bool | Literal["after_first_turn"]
 _SKIP_THOUGHT_SIGNATURE_B64 = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
@@ -765,26 +755,6 @@ def _is_provider_uri(url: str) -> bool:
     return any(host == h or host.endswith(f".{h}") for h in _PROVIDER_RESOLVED_HOSTS)
 
 
-def _finalize_fetched_media_bytes(
-    url: str,
-    raw_bytes: bytes,
-    raw_content_type: str | None,
-) -> tuple[str, str | None]:
-    """Infer MIME type from headers/path/magic bytes and base64-encode `raw_bytes`."""
-    parsed = urlparse(url)
-    content_type = (
-        raw_content_type.split(";", 1)[0].strip().lower() if raw_content_type else None
-    )
-    guessed_mime = content_type
-    if not guessed_mime or guessed_mime == "application/octet-stream":
-        guessed_mime, _ = mimetypes.guess_type(parsed.path or url)
-    if not guessed_mime:
-        kind = filetype.guess(raw_bytes)
-        if kind:
-            guessed_mime = kind.mime
-    return base64.b64encode(raw_bytes).decode("ascii"), guessed_mime
-
-
 _TEXT_CONTENT_BLOCK_KEYS = frozenset(
     {
         "type",
@@ -797,22 +767,6 @@ _TEXT_CONTENT_BLOCK_KEYS = frozenset(
         "cache_control",
     }
 )
-
-
-def _validate_external_media_url(url: str, image_loader: ImageBytesLoader) -> str:
-    """Enforce `_image_utils` local-file/scheme validation and return normalized URL."""
-    if os.path.exists(url):
-        image_loader.load_bytes(url)
-    cleaned = url.strip()
-    route = image_loader._route(cleaned)
-    if route != Route.URL:
-        # Triggers the standard local-file / invalid-URI error from ImageBytesLoader
-        image_loader.load_bytes(cleaned)
-    parsed = urlparse(cleaned)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        msg = f"Unsupported media URL scheme '{parsed.scheme}'; expected http or https."
-        raise ValueError(msg)
-    return _canonicalize_uri_scheme(cleaned)
 
 
 def _is_tool_result_content_block(item: Any) -> bool:
@@ -873,314 +827,6 @@ def _is_tool_result_content_block(item: Any) -> bool:
             or (isinstance(item.get("file_id"), str) and bool(item.get("file_id")))
         )
     return False
-
-
-def _extract_inbound_media_url(part: Mapping[str, Any]) -> str | None:
-    """Extract the exact media URL `_convert_block_to_interaction_content` consumes."""
-    if set(part.keys()) == {"cachePoint"}:
-        return None
-    btype = part.get("type")
-    if btype == "non_standard":
-        inner = part.get("value")
-        return _extract_inbound_media_url(inner) if isinstance(inner, Mapping) else None
-    if btype == "text-plain":
-        if "text" in part and isinstance(part["text"], str):
-            return None
-        if part.get("base64") or part.get("data"):
-            return None
-        url_tp = part.get("url")
-        return url_tp if isinstance(url_tp, str) and url_tp else None
-    if btype == "image_url":
-        raw_iu = part.get("image_url")
-        if isinstance(raw_iu, Mapping):
-            u_iu = raw_iu.get("url")
-            return u_iu if isinstance(u_iu, str) and u_iu else None
-        return raw_iu if isinstance(raw_iu, str) and raw_iu else None
-    if btype in ("image", "document") and isinstance(part.get("source"), Mapping):
-        src = part["source"]
-        if src.get("type") == "url" and isinstance(src.get("url"), str):
-            return src["url"] or None
-        return None
-    if btype == "file" and isinstance(part.get("file"), Mapping):
-        fobj = part["file"]
-        fdata = fobj.get("file_data")
-        if isinstance(fdata, str) and fdata:
-            return fdata if _has_http_scheme(fdata) else None
-        fid = fobj.get("file_id")
-        return fid if isinstance(fid, str) and fid else None
-    if btype in ("media", "file_data"):
-        if "data" in part and part["data"] is not None:
-            return None
-        f_uri = part.get("file_uri")
-        return f_uri if isinstance(f_uri, str) and f_uri else None
-    if btype in ("image", "audio", "video", "document", "file"):
-        uri_cand = part.get("uri") or part.get("file_id")
-        if not uri_cand and (part.get("source_type") == "url" or "url" in part):
-            uri_cand = part.get("url")
-        return uri_cand if isinstance(uri_cand, str) and uri_cand else None
-    return None
-
-
-def _media_size_limit_error(url: str, *, byte_count: int | None = None) -> ValueError:
-    """Build an actionable error when an external media download exceeds the cap."""
-    limit_mib = _MAX_EXTERNAL_MEDIA_BYTES / (1024 * 1024)
-    limit_label = (
-        f"{int(limit_mib)} MiB"
-        if limit_mib.is_integer()
-        else f"{_MAX_EXTERNAL_MEDIA_BYTES} bytes"
-    )
-    size_detail = (
-        f" ({byte_count} bytes exceeds {limit_label} limit)"
-        if byte_count is not None
-        else f" (exceeds {limit_label} limit)"
-    )
-    msg = (
-        f"External media URL '{url}' is too large{size_detail}. "
-        "Inline HTTP(S) media downloads are capped at 50 MiB; for larger media, "
-        "upload with the Gemini Files API (`client.files.upload`) or pass a "
-        "`gs://` URI on Vertex AI."
-    )
-    return ValueError(msg)
-
-
-def _validate_media_response_headers(url: str, resp: Any) -> str | None:
-    """Validate redirect schemes, HTTP status, and optional `Content-Length` header."""
-    for hop in getattr(resp, "history", None) or ():
-        hop_url = getattr(hop, "url", None)
-        if hop_url is not None:
-            raw_hop_s = (
-                urlparse(hop_url).scheme
-                if isinstance(hop_url, str)
-                else str(getattr(hop_url, "scheme", ""))
-            )
-            hop_scheme = raw_hop_s.lower()
-            if hop_scheme and hop_scheme not in {"http", "https"}:
-                msg = f"Disallowed redirect media URL scheme '{hop_scheme}'."
-                raise ValueError(msg)
-    resp_url = getattr(resp, "url", None)
-    if resp_url is not None:
-        raw_s = (
-            urlparse(resp_url).scheme
-            if isinstance(resp_url, str)
-            else str(getattr(resp_url, "scheme", ""))
-        )
-        resp_scheme = raw_s.lower()
-        if resp_scheme and resp_scheme not in {"http", "https"}:
-            msg = f"Disallowed redirect media URL scheme '{resp_scheme}'."
-            raise ValueError(msg)
-    resp.raise_for_status()
-    headers = getattr(resp, "headers", None)
-    if headers is None:
-        return None
-    raw_cl = headers.get("Content-Length")
-    if raw_cl is None:
-        raw_cl = headers.get("content-length")
-    if raw_cl is not None:
-        try:
-            content_length = int(str(raw_cl).strip())
-        except ValueError:
-            content_length = None
-        if content_length is not None and content_length > _MAX_EXTERNAL_MEDIA_BYTES:
-            raise _media_size_limit_error(url, byte_count=content_length)
-    content_type = headers.get("Content-Type")
-    if content_type is None:
-        content_type = headers.get("content-type")
-    return content_type if isinstance(content_type, str) else None
-
-
-def _validate_media_response(url: str, resp: Any) -> tuple[str, str | None]:
-    """Validate redirect schemes, HTTP status, size cap, and encode media bytes."""
-    content_type = _validate_media_response_headers(url, resp)
-    content = resp.content
-    if len(content) > _MAX_EXTERNAL_MEDIA_BYTES:
-        raise _media_size_limit_error(url, byte_count=len(content))
-    return _finalize_fetched_media_bytes(url, content, content_type)
-
-
-_MEDIA_FETCH_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (
-    TimeoutError,
-    *_HTTPX_TIMEOUT_ERRORS,
-)
-
-
-def _fetch_with_sync_client(
-    url: str,
-    client: Any,
-    image_loader: ImageBytesLoader,
-    *,
-    request_timeout: Any = None,
-    enforce_follow_redirects: bool = False,
-) -> tuple[str, str | None]:
-    """Download an external HTTP(S) URL via an `httpx2`/`httpx` sync client."""
-    target_url = _validate_external_media_url(url, image_loader)
-    test_ua = os.environ.get("LANGCHAIN_TESTS_USER_AGENT")
-    get_kwargs: dict[str, Any] = {}
-    if test_ua:
-        get_kwargs["headers"] = {"User-Agent": test_ua}
-    if request_timeout is not None:
-        get_kwargs["timeout"] = request_timeout
-    if enforce_follow_redirects:
-        get_kwargs["follow_redirects"] = True
-    try:
-        if callable(getattr(client, "stream", None)):
-            with client.stream("GET", target_url, **get_kwargs) as resp:
-                content_type = _validate_media_response_headers(target_url, resp)
-                buf = bytearray()
-                for chunk in resp.iter_bytes():
-                    if not chunk:
-                        continue
-                    if len(buf) + len(chunk) > _MAX_EXTERNAL_MEDIA_BYTES:
-                        raise _media_size_limit_error(
-                            target_url, byte_count=len(buf) + len(chunk)
-                        )
-                    buf.extend(chunk)
-            return _finalize_fetched_media_bytes(target_url, bytes(buf), content_type)
-        resp = client.get(target_url, **get_kwargs)
-    except _MEDIA_FETCH_TIMEOUT_ERRORS as exc:
-        msg_to = f"Timed out fetching external media URL '{url}': {exc}"
-        raise GoogleTimeoutError(msg_to) from exc
-    except _HTTPX_UNSUPPORTED_PROTOCOL_ERRORS as exc:
-        msg_proto = (
-            f"Disallowed redirect media URL scheme while fetching '{url}': {exc}"
-        )
-        raise ValueError(msg_proto) from exc
-    except _HTTPX_REQUEST_ERRORS as exc:
-        err_url = getattr(getattr(exc, "request", None), "url", None)
-        err_scheme = str(getattr(err_url, "scheme", "")).lower() if err_url else ""
-        if err_scheme and err_scheme not in {"http", "https"}:
-            msg_s = f"Disallowed redirect media URL scheme '{err_scheme}'."
-            raise ValueError(msg_s) from exc
-        msg_conn = f"Connection error fetching external media URL '{url}': {exc}"
-        raise GoogleConnectionError(msg_conn) from exc
-    return _validate_media_response(target_url, resp)
-
-
-def _fetch_external_url(
-    url: str,
-    image_loader: ImageBytesLoader,
-    *,
-    prefetched_urls: Mapping[str, tuple[str, str | None]] | None = None,
-) -> tuple[str, str | None]:
-    """Download an HTTP(S) URL securely with bounded timeout and Content-Type MIME."""
-    if prefetched_urls and url in prefetched_urls:
-        return prefetched_urls[url]
-
-    with _create_httpx_client(
-        {"timeout": 60.0, "follow_redirects": True}, is_async=False
-    ) as http_client:
-        return _fetch_with_sync_client(url, http_client, image_loader)
-
-
-async def _afetch_external_url(
-    url: str,
-    client: Any,
-    image_loader: ImageBytesLoader,
-    *,
-    request_timeout: Any = None,
-    enforce_follow_redirects: bool = False,
-) -> tuple[str, tuple[str, str | None]]:
-    """Download an external HTTP(S) URL asynchronously without blocking asyncio."""
-    target_url = _validate_external_media_url(url, image_loader)
-    test_ua = os.environ.get("LANGCHAIN_TESTS_USER_AGENT")
-    get_kwargs: dict[str, Any] = {}
-    if test_ua:
-        get_kwargs["headers"] = {"User-Agent": test_ua}
-    if request_timeout is not None:
-        get_kwargs["timeout"] = request_timeout
-    if enforce_follow_redirects:
-        get_kwargs["follow_redirects"] = True
-    try:
-        if callable(getattr(client, "stream", None)):
-            async with client.stream("GET", target_url, **get_kwargs) as resp:
-                content_type = _validate_media_response_headers(target_url, resp)
-                buf = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    if not chunk:
-                        continue
-                    if len(buf) + len(chunk) > _MAX_EXTERNAL_MEDIA_BYTES:
-                        raise _media_size_limit_error(
-                            target_url, byte_count=len(buf) + len(chunk)
-                        )
-                    buf.extend(chunk)
-            return url, _finalize_fetched_media_bytes(
-                target_url, bytes(buf), content_type
-            )
-        resp = await client.get(target_url, **get_kwargs)
-    except _MEDIA_FETCH_TIMEOUT_ERRORS as exc:
-        msg_to = f"Timed out fetching external media URL '{url}': {exc}"
-        raise GoogleTimeoutError(msg_to) from exc
-    except _HTTPX_UNSUPPORTED_PROTOCOL_ERRORS as exc:
-        msg_proto = (
-            f"Disallowed redirect media URL scheme while fetching '{url}': {exc}"
-        )
-        raise ValueError(msg_proto) from exc
-    except _HTTPX_REQUEST_ERRORS as exc:
-        err_url = getattr(getattr(exc, "request", None), "url", None)
-        err_scheme = str(getattr(err_url, "scheme", "")).lower() if err_url else ""
-        if err_scheme and err_scheme not in {"http", "https"}:
-            msg_s = f"Disallowed redirect media URL scheme '{err_scheme}'."
-            raise ValueError(msg_s) from exc
-        msg_conn = f"Connection error fetching external media URL '{url}': {exc}"
-        raise GoogleConnectionError(msg_conn) from exc
-    return url, _validate_media_response(target_url, resp)
-
-
-def _collect_external_fetch_urls(messages: Sequence[BaseMessage]) -> list[str]:
-    """Collect external HTTP(S) media URLs strictly from inbound user/tool media blocks.
-
-    Inspects only `HumanMessage`, `ToolMessage`, and `FunctionMessage` multimodal
-    content blocks — never `AIMessage`, `SystemMessage`, tool call arguments, server
-    tool calls/results, citations, or arbitrary domain JSON dictionaries.
-    """
-    found: list[str] = []
-    seen: set[str] = set()
-    image_loader = ImageBytesLoader()
-
-    def _maybe_record(cand: str | None) -> None:
-        if not cand or not isinstance(cand, str):
-            return
-        if _is_files_api_id(cand) or _is_gs_uri(cand) or _is_data_uri(cand):
-            return
-        if not _has_http_scheme(cand):
-            return
-        if _is_youtube_url(cand) or _is_provider_uri(cand):
-            return
-        if (
-            cand not in seen
-            and not os.path.exists(cand)
-            and image_loader._route(cand.strip()) == Route.URL
-        ):
-            seen.add(cand)
-            found.append(cand)
-
-    for msg in messages:
-        if isinstance(msg, HumanMessage):
-            if not isinstance(msg.content, list):
-                continue
-            for h_item in msg.content:
-                if not isinstance(h_item, Mapping):
-                    continue
-                if h_item.get("type") == "tool_result":
-                    tr_content = h_item.get("content")
-                    if isinstance(tr_content, list):
-                        for sub in tr_content:
-                            if _is_tool_result_content_block(sub):
-                                _maybe_record(
-                                    _extract_inbound_media_url(
-                                        cast("Mapping[str, Any]", sub)
-                                    )
-                                )
-                    continue
-                _maybe_record(_extract_inbound_media_url(h_item))
-        elif isinstance(msg, (ToolMessage, FunctionMessage)):
-            if not isinstance(msg.content, list):
-                continue
-            for t_item in msg.content:
-                if _is_tool_result_content_block(t_item):
-                    _maybe_record(
-                        _extract_inbound_media_url(cast("Mapping[str, Any]", t_item))
-                    )
-    return found
 
 
 def _clean_and_validate_b64(raw_b64: Any, *, strict: bool = False) -> str:
@@ -1308,7 +954,33 @@ def _attach_media_options(
     return target
 
 
-def _build_uri_or_fetched_block(
+def _uri_media_block(
+    uri: str,
+    mime_type: str | None,
+    preferred_kind: str,
+    source_block: Mapping[str, Any],
+    *,
+    model: str | None,
+    default_resolution: Any,
+) -> dict[str, Any]:
+    """Build a media block that references `uri` for the Gemini API to resolve."""
+    guessed = mime_type or mimetypes.guess_type(uri)[0]
+    kind = (
+        preferred_kind
+        if preferred_kind in ("image", "audio", "video")
+        else _modality_from_mime(guessed, preferred_kind)
+    )
+    out: dict[str, Any] = {"type": kind, "uri": uri}
+    if guessed:
+        out["mime_type"] = (
+            _normalize_audio_mime(guessed) if kind == "audio" else guessed
+        )
+    return _attach_media_options(
+        out, source_block, model=model, default_resolution=default_resolution
+    )
+
+
+def _build_uri_block(
     uri_or_url: str,
     mime_type: str | None,
     preferred_kind: str,
@@ -1319,8 +991,7 @@ def _build_uri_or_fetched_block(
     default_resolution: Any,
     image_loader: ImageBytesLoader,
     provider_kind: str = "unknown",
-    allow_external_fetch: bool = False,
-    prefetched_urls: Mapping[str, tuple[str, str | None]] | None = None,
+    allow_external_urls: bool = False,
 ) -> dict[str, Any] | None:
     """Build a media/text block from a data URI, GCS URI, Files/YT URI, or HTTP URL."""
     if _is_data_uri(uri_or_url):
@@ -1350,7 +1021,7 @@ def _build_uri_or_fetched_block(
             blk, source_block, model=model, default_resolution=default_resolution
         )
 
-    if not allow_external_fetch and provider_kind == "foreign":
+    if not allow_external_urls and provider_kind == "foreign":
         logger.warning(
             "Dropping foreign AIMessage media URI without fetching (scheme: %s).",
             urlparse(uri_or_url).scheme.lower() or "non-url",
@@ -1383,7 +1054,7 @@ def _build_uri_or_fetched_block(
         )
 
     if _is_youtube_url(uri_or_url):
-        if not allow_external_fetch and mime_type == "text/plain":
+        if not allow_external_urls and mime_type == "text/plain":
             logger.warning(
                 "Dropping incompatible text-plain YouTube URL on AIMessage replay."
             )
@@ -1404,22 +1075,16 @@ def _build_uri_or_fetched_block(
             if _is_files_api_id(uri_or_url)
             else _canonicalize_uri_scheme(uri_or_url)
         )
-        guessed_p = mime_type or mimetypes.guess_type(canon_p)[0]
-        kind_p = (
-            preferred_kind
-            if preferred_kind in ("image", "audio", "video")
-            else _modality_from_mime(guessed_p, preferred_kind)
-        )
-        out_p: dict[str, Any] = {"type": kind_p, "uri": canon_p}
-        if guessed_p:
-            out_p["mime_type"] = (
-                _normalize_audio_mime(guessed_p) if kind_p == "audio" else guessed_p
-            )
-        return _attach_media_options(
-            out_p, source_block, model=model, default_resolution=default_resolution
+        return _uri_media_block(
+            canon_p,
+            mime_type,
+            preferred_kind,
+            source_block,
+            model=model,
+            default_resolution=default_resolution,
         )
 
-    if not allow_external_fetch:
+    if not allow_external_urls:
         logger.warning(
             "Dropping external or unsupported media URI on AIMessage replay "
             "without fetching (scheme: %s).",
@@ -1427,30 +1092,22 @@ def _build_uri_or_fetched_block(
         )
         return None
 
-    b64_fetched, detected_mime = _fetch_external_url(
-        uri_or_url, image_loader, prefetched_urls=prefetched_urls
-    )
-    eff_mime = mime_type or detected_mime
-    if eff_mime == "text/plain":
-        decoded_txt = base64.b64decode(b64_fetched).decode("utf-8", errors="replace")
-        return {"type": "text", "text": decoded_txt} if decoded_txt else None
-    kind_f = (
-        preferred_kind
-        if preferred_kind in ("image", "audio", "video")
-        else _modality_from_mime(eff_mime, preferred_kind)
-    )
-    if kind_f == "audio":
-        eff_mime = _normalize_audio_mime(eff_mime)
-    elif not eff_mime:
-        defaults = {
-            "image": "image/jpeg",
-            "video": "video/mp4",
-            "document": "application/pdf",
-        }
-        eff_mime = defaults.get(kind_f, "application/pdf")
-    out_f: dict[str, Any] = {"type": kind_f, "data": b64_fetched, "mime_type": eff_mime}
-    return _attach_media_options(
-        out_f, source_block, model=model, default_resolution=default_resolution
+    if not _has_http_scheme(uri_or_url):
+        if image_loader._route(uri_or_url.strip()) == Route.LOCAL_FILE:
+            # Raises the standard local-file error without reading the file
+            image_loader.load_bytes(uri_or_url.strip())
+        msg = (
+            f"Unsupported media URL scheme '{urlparse(uri_or_url).scheme}'; expected "
+            "http, https, gs, data, or a Files API name."
+        )
+        raise ValueError(msg)
+    return _uri_media_block(
+        _canonicalize_uri_scheme(uri_or_url),
+        mime_type,
+        preferred_kind,
+        source_block,
+        model=model,
+        default_resolution=default_resolution,
     )
 
 
@@ -1462,8 +1119,7 @@ def _convert_block_to_interaction_content(
     default_resolution: Any,
     image_loader: ImageBytesLoader,
     provider_kind: str = "unknown",
-    allow_external_fetch: bool = False,
-    prefetched_urls: Mapping[str, tuple[str, str | None]] | None = None,
+    allow_external_urls: bool = False,
 ) -> dict[str, Any] | None:
     """Convert a single content block (v1/v0/OAI/Anthropic/native) to `ContentParam`."""
     if isinstance(part, str):
@@ -1489,8 +1145,7 @@ def _convert_block_to_interaction_content(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=allow_external_fetch,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=allow_external_urls,
             )
         return None
 
@@ -1525,7 +1180,7 @@ def _convert_block_to_interaction_content(
             decoded_tp = raw.decode("utf-8", errors="replace")
             return {"type": "text", "text": decoded_tp} if decoded_tp else None
         if url_tp := part.get("url"):
-            return _build_uri_or_fetched_block(
+            return _build_uri_block(
                 str(url_tp),
                 "text/plain",
                 "document",
@@ -1535,8 +1190,7 @@ def _convert_block_to_interaction_content(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=allow_external_fetch,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=allow_external_urls,
             )
         return None
 
@@ -1552,7 +1206,7 @@ def _convert_block_to_interaction_content(
         else:
             msg = f"Unrecognized image_url block: {part}"
             raise ValueError(msg)
-        return _build_uri_or_fetched_block(
+        return _build_uri_block(
             url_str,
             None,
             "image",
@@ -1562,8 +1216,7 @@ def _convert_block_to_interaction_content(
             default_resolution=default_resolution,
             image_loader=image_loader,
             provider_kind=provider_kind,
-            allow_external_fetch=allow_external_fetch,
-            prefetched_urls=prefetched_urls,
+            allow_external_urls=allow_external_urls,
         )
 
     if btype == "input_audio":
@@ -1599,7 +1252,7 @@ def _convert_block_to_interaction_content(
         if src_type == "text" and isinstance(src.get("data"), str):
             return {"type": "text", "text": src["data"]} if src["data"] else None
         if src_type == "url" and src.get("url"):
-            return _build_uri_or_fetched_block(
+            return _build_uri_block(
                 str(src["url"]),
                 src_mime,
                 str(btype),
@@ -1609,8 +1262,7 @@ def _convert_block_to_interaction_content(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=allow_external_fetch,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=allow_external_urls,
             )
 
     # OpenAI file block `{"type": "file", "file": {"filename": ..., "file_data": ...}}`
@@ -1623,7 +1275,7 @@ def _convert_block_to_interaction_content(
         fdata = fobj.get("file_data")
         if isinstance(fdata, str) and fdata:
             if "://" in fdata or _is_data_uri(fdata) or _is_files_api_id(fdata):
-                return _build_uri_or_fetched_block(
+                return _build_uri_block(
                     fdata,
                     guessed_fmime,
                     "document",
@@ -1633,8 +1285,7 @@ def _convert_block_to_interaction_content(
                     default_resolution=default_resolution,
                     image_loader=image_loader,
                     provider_kind=provider_kind,
-                    allow_external_fetch=allow_external_fetch,
-                    prefetched_urls=prefetched_urls,
+                    allow_external_urls=allow_external_urls,
                 )
             eff_m = guessed_fmime or "application/pdf"
             kind_oai = _modality_from_mime(eff_m, "document")
@@ -1646,7 +1297,7 @@ def _convert_block_to_interaction_content(
                 else eff_m,
             }
         if fobj.get("file_id") and provider_kind != "foreign":
-            return _build_uri_or_fetched_block(
+            return _build_uri_block(
                 str(fobj["file_id"]),
                 guessed_fmime,
                 "document",
@@ -1656,8 +1307,7 @@ def _convert_block_to_interaction_content(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=allow_external_fetch,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=allow_external_urls,
             )
         return None
 
@@ -1683,7 +1333,7 @@ def _convert_block_to_interaction_content(
                 blk_m, part, model=model, default_resolution=default_resolution
             )
         if f_uri := part.get("file_uri"):
-            return _build_uri_or_fetched_block(
+            return _build_uri_block(
                 str(f_uri),
                 m_mime,
                 _modality_from_mime(m_mime, "document"),
@@ -1693,8 +1343,7 @@ def _convert_block_to_interaction_content(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=allow_external_fetch,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=allow_external_urls,
             )
         msg = f"Media part must have either data or file_uri: {part}"
         raise ValueError(msg)
@@ -1722,7 +1371,7 @@ def _convert_block_to_interaction_content(
             inline_raw = part.get("data")
 
         if uri_candidate:
-            built_uri = _build_uri_or_fetched_block(
+            built_uri = _build_uri_block(
                 str(uri_candidate),
                 raw_mime,
                 pref_kind,
@@ -1732,8 +1381,7 @@ def _convert_block_to_interaction_content(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=allow_external_fetch,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=allow_external_urls,
             )
             if built_uri is not None or inline_raw is None:
                 return built_uri
@@ -2106,7 +1754,6 @@ def _convert_tool_result_payload(
     model: str | None,
     default_resolution: Any,
     image_loader: ImageBytesLoader,
-    prefetched_urls: Mapping[str, tuple[str, str | None]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Build `(FunctionResultStepParam, trailing_followup_media_blocks)`.
 
@@ -2140,8 +1787,7 @@ def _convert_tool_result_payload(
                     model=model,
                     default_resolution=default_resolution,
                     image_loader=image_loader,
-                    allow_external_fetch=True,
-                    prefetched_urls=prefetched_urls,
+                    allow_external_urls=True,
                 )
                 if converted is None:
                     continue
@@ -2303,7 +1949,6 @@ def _convert_ai_message_to_steps(
     image_loader: ImageBytesLoader,
     known_call_names: dict[str, str],
     pending_unided_calls: list[tuple[str, str]],
-    prefetched_urls: Mapping[str, tuple[str, str | None]] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert an `AIMessage` into strictly ordered Interactions steps per segment."""
     provider_kind = _classify_model_provider(
@@ -2718,8 +2363,7 @@ def _convert_ai_message_to_steps(
                 default_resolution=default_resolution,
                 image_loader=image_loader,
                 provider_kind=provider_kind,
-                allow_external_fetch=False,
-                prefetched_urls=prefetched_urls,
+                allow_external_urls=False,
             )
         except (ValueError, ChatGoogleGenerativeAIError) as exc:
             if provider_kind == "native":
@@ -2824,7 +2468,6 @@ def _messages_to_interaction_steps(
     convert_system_message_to_human: bool = False,
     default_resolution: Any = None,
     prior_messages: Sequence[BaseMessage] | None = None,
-    prefetched_urls: Mapping[str, tuple[str, str | None]] | None = None,
     allow_empty_input: bool = False,
     use_system_input: bool = False,
     follows_stored_interaction: bool = False,
@@ -3044,7 +2687,6 @@ def _messages_to_interaction_steps(
                         model=effective_model,
                         default_resolution=default_resolution,
                         image_loader=image_loader,
-                        prefetched_urls=prefetched_urls,
                     )
                     steps.append(tr_step)
                     if tr_media:
@@ -3057,8 +2699,7 @@ def _messages_to_interaction_steps(
                     model=effective_model,
                     default_resolution=default_resolution,
                     image_loader=image_loader,
-                    allow_external_fetch=True,
-                    prefetched_urls=prefetched_urls,
+                    allow_external_urls=True,
                 )
                 if conv_h is not None:
                     _flush_tool_followup_media()
@@ -3110,7 +2751,6 @@ def _messages_to_interaction_steps(
                     image_loader=image_loader,
                     known_call_names=known_call_names,
                     pending_unided_calls=pending_unided_calls,
-                    prefetched_urls=prefetched_urls,
                 )
             )
             continue
@@ -3143,7 +2783,6 @@ def _messages_to_interaction_steps(
                 model=effective_model,
                 default_resolution=default_resolution,
                 image_loader=image_loader,
-                prefetched_urls=prefetched_urls,
             )
             steps.append(fr_step)
             if fr_media:
@@ -3549,39 +3188,6 @@ def _prepare_interactions_request(
         timeout_sec_float = float(model_instance.timeout)
         resolved_timeout = timeout_sec_float
 
-    is_async_call = bool(kw.pop("_is_async", False))
-    prefetched_urls = kw.pop("_prefetched_urls", None)
-    if not is_async_call and prefetched_urls is None:
-        sync_urls = _collect_external_fetch_urls(active_messages)
-        if sync_urls:
-            sync_loader = ImageBytesLoader()
-            borrowed_sync, fetch_sync_kw = _build_sync_prefetch_client_kwargs(
-                model_instance, per_req_http, call_timeout=call_timeout
-            )
-            explicit_ft = _resolve_media_fetch_timeout(
-                model_instance, per_req_http, call_timeout
-            )
-            if borrowed_sync is not None:
-                enforce_redir = not bool(
-                    getattr(borrowed_sync, "follow_redirects", False)
-                )
-                prefetched_urls = {
-                    u: _fetch_with_sync_client(
-                        u,
-                        borrowed_sync,
-                        sync_loader,
-                        request_timeout=explicit_ft,
-                        enforce_follow_redirects=enforce_redir,
-                    )
-                    for u in sync_urls
-                }
-            else:
-                with _create_httpx_client(fetch_sync_kw, is_async=False) as sync_http:
-                    prefetched_urls = {
-                        u: _fetch_with_sync_client(u, sync_http, sync_loader)
-                        for u in sync_urls
-                    }
-
     explicit_sys = kw.pop("system_instruction", None)
     system_instruction, steps = _messages_to_interaction_steps(
         active_messages,
@@ -3594,9 +3200,6 @@ def _prepare_interactions_request(
             "media_resolution", getattr(model_instance, "media_resolution", None)
         ),
         prior_messages=prior_msgs,
-        prefetched_urls=prefetched_urls
-        if isinstance(prefetched_urls, Mapping)
-        else None,
         allow_empty_input=clean_cont_tok is not None,
         use_system_input=use_system_input,
         follows_stored_interaction=prev_id is not None,
@@ -3993,269 +3596,9 @@ def _coerce_http_options(raw_http_opts: Any) -> HttpOptions | None:
     return None
 
 
-def _resolve_media_fetch_timeout(
-    model_instance: Any,
-    per_req_http: HttpOptions | None,
-    call_timeout: Any,
-) -> Any:
-    """Resolve an explicit finite media-fetch timeout from request/model settings."""
-    if isinstance(call_timeout, _HTTPX_TIMEOUT_TYPES):
-        if call_timeout.read is None:
-            return type(call_timeout)(
-                60.0,
-                connect=call_timeout.connect
-                if call_timeout.connect is not None
-                else 60.0,
-                write=call_timeout.write if call_timeout.write is not None else 60.0,
-                pool=call_timeout.pool if call_timeout.pool is not None else 60.0,
-            )
-        return call_timeout
-    raw_sec: float | None = None
-    if per_req_http is not None and per_req_http.timeout is not None:
-        raw_sec = float(per_req_http.timeout) / 1000.0
-    elif call_timeout is not None and not isinstance(call_timeout, bool):
-        raw_sec = float(call_timeout)
-    elif getattr(model_instance, "timeout", None) is not None:
-        raw_sec = float(model_instance.timeout)
-    if raw_sec is None:
-        return None
-    return raw_sec if raw_sec > 0 else 60.0
-
-
-def _build_sync_prefetch_client_kwargs(
-    model_instance: Any,
-    raw_http_opts: Any,
-    *,
-    call_timeout: Any = None,
-) -> tuple[Any, dict[str, Any]]:
-    """Resolve borrowed `httpx_client` or merged sync client kwargs."""
-    per_req_http = _coerce_http_options(raw_http_opts)
-    if (
-        per_req_http is not None
-        and per_req_http.httpx_client is not None
-        and isinstance(per_req_http.httpx_client, _HTTPX_SYNC_CLIENT_TYPES)
-    ):
-        return per_req_http.httpx_client, {}
-
-    override_args: dict[str, Any] = {}
-    if per_req_http is not None and per_req_http.client_args:
-        for k, v in per_req_http.client_args.items():
-            if k == "transport" and v is not None:
-                if not isinstance(v, _HTTPX_SYNC_TRANSPORT_TYPES):
-                    continue
-            override_args[k] = v
-
-    merged = _merge_ephemeral_httpx_kwargs(
-        getattr(model_instance, "client_args", None),
-        override_args,
-        is_async=False,
-    )
-    merged.pop("base_url", None)
-    explicit_to = _resolve_media_fetch_timeout(
-        model_instance, per_req_http, call_timeout
-    )
-    if explicit_to is not None:
-        merged["timeout"] = explicit_to
-    elif merged.get("timeout") is None:
-        merged["timeout"] = 60.0
-    merged.setdefault("follow_redirects", True)
-    return None, merged
-
-
-def _build_async_prefetch_client_kwargs(
-    model_instance: Any,
-    raw_http_opts: Any,
-    *,
-    call_timeout: Any = None,
-) -> tuple[Any, dict[str, Any]]:
-    """Resolve borrowed `httpx_async_client` or merged async client kwargs."""
-    per_req_http = _coerce_http_options(raw_http_opts)
-    if (
-        per_req_http is not None
-        and per_req_http.httpx_async_client is not None
-        and isinstance(per_req_http.httpx_async_client, _HTTPX_ASYNC_CLIENT_TYPES)
-    ):
-        return per_req_http.httpx_async_client, {}
-
-    override_args: dict[str, Any] = {}
-    if per_req_http is not None and per_req_http.client_args:
-        for k, v in per_req_http.client_args.items():
-            if k == "transport" and v is not None:
-                if not isinstance(v, _HTTPX_ASYNC_TRANSPORT_TYPES):
-                    continue
-            override_args[k] = v
-    if per_req_http is not None and per_req_http.async_client_args:
-        override_args.update(dict(per_req_http.async_client_args))
-
-    merged = _merge_ephemeral_httpx_kwargs(
-        getattr(model_instance, "client_args", None),
-        override_args,
-        is_async=True,
-    )
-    merged.pop("base_url", None)
-    explicit_to = _resolve_media_fetch_timeout(
-        model_instance, per_req_http, call_timeout
-    )
-    if explicit_to is not None:
-        merged["timeout"] = explicit_to
-    elif merged.get("timeout") is None:
-        merged["timeout"] = 60.0
-    merged.setdefault("follow_redirects", True)
-    return None, merged
-
-
-async def _aprepare_interactions_request(
-    model_instance: Any,
-    messages: Sequence[BaseMessage],
-    *,
-    stop: list[str] | None = None,
-    tools: Sequence[Any] | None = None,
-    functions: Sequence[Any] | None = None,
-    safety_settings: SafetySettingDict | Sequence[Any] | None = None,
-    tool_config: Mapping[str, Any] | ToolConfig | None = None,
-    generation_config: Mapping[str, Any] | None = None,
-    cached_content: str | None = None,
-    tool_choice: _ToolChoiceType | bool | None = None,
-    stream: bool = False,
-    **kwargs: Any,
-) -> _InteractionsPreparedRequest:
-    """Prepare an Interactions request asynchronously without blocking asyncio."""
-    mk = dict(getattr(model_instance, "model_kwargs", None) or {})
-    use_prev_kw = kwargs.get("use_previous_interaction_id")
-    mk_prev = mk.get("use_previous_interaction_id")
-    use_prev_flag: bool = (
-        use_prev_kw
-        if isinstance(use_prev_kw, bool)
-        else mk_prev
-        if isinstance(mk_prev, bool)
-        else bool(getattr(model_instance, "use_previous_interaction_id", False))
-    )
-    explicit_prev_id = kwargs.get("previous_interaction_id") or mk.get(
-        "previous_interaction_id"
-    )
-    raw_cont_pre = kwargs.get("continuation_token")
-    if raw_cont_pre is None:
-        raw_cont_pre = mk.get("continuation_token")
-    clean_cont_pre = _clean_continuation_token(raw_cont_pre)
-    explicit_store = _resolve_explicit_store(
-        call_store=kwargs.get("store"),
-        model_kwargs_store=mk.get("store"),
-        instance_store=model_instance.store,
-    )
-    per_req_http_pre = _coerce_http_options(kwargs.get("http_options"))
-    per_req_bu_pre = (
-        str(per_req_http_pre.base_url).strip()
-        if per_req_http_pre is not None
-        and per_req_http_pre.base_url is not None
-        and str(per_req_http_pre.base_url).strip()
-        else None
-    )
-    scope_pre = _build_interaction_scope(
-        model_instance, base_url_override=per_req_bu_pre
-    )
-    include_sys_pre: _SystemHashMode = (
-        "after_first_turn"
-        if _request_supports_system_input(
-            model_instance, kwargs, per_req_http_pre, per_req_bu_pre
-        )
-        else bool(getattr(model_instance, "convert_system_message_to_human", False))
-    )
-    prev_id_pre, _, active_messages = _resolve_stateful_slicing(
-        messages,
-        use_prev_flag=use_prev_flag,
-        explicit_prev_id=explicit_prev_id,
-        explicit_store=explicit_store,
-        continuation_token=clean_cont_pre,
-        current_scope=scope_pre,
-        include_system_in_hash=include_sys_pre,
-        warn_on_mismatch=False,
-    )
-
-    raw_bg_pre = kwargs.get("background")
-    if raw_bg_pre is None:
-        raw_bg_pre = (
-            model_instance.background
-            if model_instance.background is not None
-            else mk.get("background")
-        )
-    if explicit_store is False and (
-        bool(prev_id_pre)
-        or (explicit_prev_id and str(explicit_prev_id).strip())
-        or bool(raw_bg_pre)
-    ):
-        msg_inv = (
-            "store=False cannot be combined with previous_interaction_id "
-            "or background=True in the Gemini Interactions API."
-        )
-        raise GoogleInvalidRequestError(msg_inv)
-
-    urls_to_fetch = _collect_external_fetch_urls(active_messages)
-    prefetched: dict[str, tuple[str, str | None]] = {}
-    if urls_to_fetch:
-        image_loader = ImageBytesLoader()
-        raw_http_pre = kwargs.get("http_options")
-        call_to_pre = kwargs.get("timeout")
-        borrowed_client, fetch_client_kwargs = _build_async_prefetch_client_kwargs(
-            model_instance, raw_http_pre, call_timeout=call_to_pre
-        )
-        if borrowed_client is not None:
-            explicit_ft_a = _resolve_media_fetch_timeout(
-                model_instance,
-                _coerce_http_options(raw_http_pre),
-                call_to_pre,
-            )
-            enforce_redir_a = not bool(
-                getattr(borrowed_client, "follow_redirects", False)
-            )
-            fetched_pairs = await asyncio.gather(
-                *(
-                    _afetch_external_url(
-                        u,
-                        borrowed_client,
-                        image_loader,
-                        request_timeout=explicit_ft_a,
-                        enforce_follow_redirects=enforce_redir_a,
-                    )
-                    for u in urls_to_fetch
-                )
-            )
-            prefetched = dict(fetched_pairs)
-        else:
-            async with _create_httpx_client(
-                fetch_client_kwargs, is_async=True
-            ) as http_client:
-                fetched_pairs = await asyncio.gather(
-                    *(
-                        _afetch_external_url(u, http_client, image_loader)
-                        for u in urls_to_fetch
-                    )
-                )
-                prefetched = dict(fetched_pairs)
-
-    merged_kw = dict(kwargs)
-    merged_kw["_is_async"] = True
-    if prefetched:
-        merged_kw["_prefetched_urls"] = prefetched
-    return _prepare_interactions_request(
-        model_instance,
-        messages,
-        stop=stop,
-        tools=tools,
-        functions=functions,
-        safety_settings=safety_settings,
-        tool_config=tool_config,
-        generation_config=generation_config,
-        cached_content=cached_content,
-        tool_choice=tool_choice,
-        stream=stream,
-        **merged_kw,
-    )
-
-
 __all__ = [
     "_SKIP_THOUGHT_SIGNATURE_B64",
     "_InteractionsPreparedRequest",
-    "_aprepare_interactions_request",
     "_build_interactions_generation_config",
     "_convert_block_to_interaction_content",
     "_format_interactions_agent_config",

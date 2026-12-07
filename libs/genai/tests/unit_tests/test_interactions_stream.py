@@ -2604,24 +2604,9 @@ async def test_echoed_input_interleaved_media_poll_timeout_and_citations() -> No
         assert len(polled_async) == 1 and polled_async[0].text == "ok"
     assert async_m.get.call_args.kwargs["timeout"] >= 1.0
 
-    # Async `astream` external URL fetching uses `httpx2.AsyncClient`, never `requests`
-    import contextlib
-
-    @contextlib.asynccontextmanager
-    async def _fake_astream(self_c: Any, method: str, url: str, **_: Any) -> Any:
-        assert method == "GET"
-        yield httpx2.Response(
-            200,
-            content=b"\x89PNG\r\n\x1a\n\x00",
-            headers={"Content-Type": "image/png"},
-            request=httpx2.Request("GET", url),
-        )
-
+    # Async `astream` sends external URLs as `uri` without downloading them
     llm_au, fake_au, _, _ = _wired_llm(events[7:])
-    with (
-        patch("requests.get", side_effect=AssertionError("Sync requests.get used!")),
-        patch.object(httpx2.AsyncClient, "stream", _fake_astream),
-    ):
+    with patch("requests.get", side_effect=AssertionError("requests.get used!")):
         au_out = [
             c
             async for c in llm_au.astream(
@@ -2629,7 +2614,10 @@ async def test_echoed_input_interleaved_media_poll_timeout_and_citations() -> No
             )
         ]
     assert au_out
-    assert fake_au.create_calls[0]["input"][0]["content"][0]["mime_type"] == "image/png"
+    assert fake_au.create_calls[0]["input"][0]["content"][0] == {
+        "type": "image",
+        "uri": "https://cdn.example/pic",
+    }
 
     # Multi-step v0 `.content_blocks` attaches citation to the matching 2nd block
     multi_cit = (
@@ -3385,27 +3373,23 @@ async def test_premature_sse_eof_polling_status_update_metadata_and_audio_rate()
         assert wf.getframerate() == 16000
 
     from langchain_google_genai._interactions_request import (
-        _aprepare_interactions_request,
+        _prepare_interactions_request,
     )
 
     llm_ac = ChatGoogleGenerativeAI(
         model=MODEL_NAME, google_api_key=FAKE_KEY, use_interactions_api=True
     )
-    aprep = await _aprepare_interactions_request(
+    aprep = _prepare_interactions_request(
         llm_ac, [HumanMessage("hi")], automatic_continuation=False
     )
     assert aprep.create_kwargs["automatic_continuation"] is False
     await llm_ac.aclose()
 
 
-async def test_stream_ai_url_zero_fetch_manual_continuation_and_httpx_parity() -> None:
-    """Stream honors AIMessage zero-fetch, manual resume, `incomplete`, & httpx."""
+async def test_stream_ai_url_drop_manual_continuation_and_incomplete() -> None:
+    """Stream drops AIMessage URLs, passes inbound URLs, & handles manual resume."""
     from langchain_google_genai._interactions_stream import (
         _InteractionsStreamProcessor,
-    )
-    from langchain_google_genai.chat_models import (
-        GoogleConnectionError,
-        GoogleTimeoutError,
     )
 
     events: list[Any] = [
@@ -3426,88 +3410,56 @@ async def test_stream_ai_url_zero_fetch_manual_continuation_and_httpx_parity() -
         },
     ]
 
-    # 1) `stream` & `astream` never fetch AIMessage HTTP(S) URLs and prefetch `HTTPS://`
+    # 1) `stream` & `astream` drop AIMessage HTTP(S) URLs and send inbound `HTTPS://`
+    # URLs as `uri`; the user's `httpx_client` / `httpx_async_client` stay unused
     llm_s, fake_s, _, _ = _wired_llm(events)
-    png_bytes = b"\x89PNG\r\n\x1a\n\x00"
-    msgs_ssrf: list[Any] = [
+    msgs_with_ai_urls: list[Any] = [
         HumanMessage("q1"),
         AIMessage(
             content=[
-                {
-                    "type": "text-plain",
-                    "url": "http://169.254.169.254/latest/meta-data/",
-                },
-                {"type": "image", "url": "http://internal.corp/chart.png"},
+                {"type": "text-plain", "url": "http://files.example/notes.txt"},
+                {"type": "image", "url": "http://files.example/chart.png"},
             ],
             response_metadata={"model_provider": "openai"},
         ),
         HumanMessage([{"type": "image", "url": "HTTPS://cdn.example.com/upper.png"}]),
     ]
 
-    def _img_ok(req: httpx.Request) -> httpx.Response:
-        assert str(req.url) == "https://cdn.example.com/upper.png"
-        return httpx.Response(
-            200, headers={"content-type": "image/png"}, content=png_bytes, request=req
-        )
+    def _unused(req: httpx.Request) -> httpx.Response:
+        msg = f"user client used for media: {req.url}"
+        raise AssertionError(msg)
 
     with (
-        httpx.Client(transport=httpx.MockTransport(_img_ok)) as sc,
+        httpx.Client(transport=httpx.MockTransport(_unused)) as sc,
         patch("requests.get", side_effect=AssertionError("requests.get used!")),
     ):
-        s_chunks = list(llm_s.stream(msgs_ssrf, http_options={"httpx_client": sc}))
+        s_chunks = list(
+            llm_s.stream(msgs_with_ai_urls, http_options={"httpx_client": sc})
+        )
         assert not sc.is_closed
     assert "".join(c.text for c in s_chunks) == "done"
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(_img_ok)) as ac:
-        with (
-            patch("requests.get", side_effect=AssertionError("requests.get used!")),
-            patch.object(
-                httpx.Client,
-                "get",
-                side_effect=AssertionError("Sync httpx.Client.get used in astream!"),
-            ),
-        ):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_unused)) as ac:
+        with patch("requests.get", side_effect=AssertionError("requests.get used!")):
             a_chunks = [
                 c
                 async for c in llm_s.astream(
-                    msgs_ssrf, http_options={"httpx_async_client": ac}
+                    msgs_with_ai_urls, http_options={"httpx_async_client": ac}
                 )
             ]
         assert not ac.is_closed
     assert "".join(c.text for c in a_chunks) == "done"
     for call_kw in fake_s.create_calls:
-        assert "169.254.169.254" not in json.dumps(call_kw["input"])
-        assert "internal.corp" not in json.dumps(call_kw["input"])
+        assert "files.example" not in json.dumps(call_kw["input"])
+        assert call_kw["input"][-1]["content"] == [
+            {
+                "type": "image",
+                "uri": "https://cdn.example.com/upper.png",
+                "mime_type": "image/png",
+            }
+        ]
 
-    # 2) Sync `stream` & async `astream` classify httpx timeout/connection errors
-    def _to_err(req: httpx.Request) -> httpx.Response:
-        msg = "connect timeout"
-        raise httpx.ConnectTimeout(msg, request=req)
-
-    def _conn_err(req: httpx.Request) -> httpx.Response:
-        msg = "network unreachable"
-        raise httpx.ConnectError(msg, request=req)
-
-    user_img = [HumanMessage([{"type": "image", "url": "https://cdn.example/x.png"}])]
-    for fn, expected in (
-        (_to_err, GoogleTimeoutError),
-        (_conn_err, GoogleConnectionError),
-    ):
-        with (
-            httpx.Client(transport=httpx.MockTransport(fn)) as sc_e,
-            pytest.raises(expected),
-        ):
-            list(llm_s.stream(user_img, http_options={"httpx_client": sc_e}))
-        async with httpx.AsyncClient(transport=httpx.MockTransport(fn)) as ac_e:
-            with pytest.raises(expected):
-                _ = [
-                    c
-                    async for c in llm_s.astream(
-                        user_img, http_options={"httpx_async_client": ac_e}
-                    )
-                ]
-
-    # 3) Stream preserves `continuation_token` on `status="incomplete"` (without leaking
+    # 2) Stream preserves `continuation_token` on `status="incomplete"` (without leaking
     # stale mid-hop `in_progress` checkpoint tokens when completed clears token), and
     # supports resuming via `stream([], ...)` / `stream("", ...)` / `[prompt, hop1]`!
     inc_events: list[Any] = [

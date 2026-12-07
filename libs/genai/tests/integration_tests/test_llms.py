@@ -11,7 +11,7 @@ from langchain_core.outputs import LLMResult
 
 from langchain_google_genai import GoogleGenerativeAI, HarmBlockThreshold, HarmCategory
 
-MODEL_NAMES = ["gemini-3.5-flash"]
+MODEL_NAMES = ["gemini-4-hydrogen"]
 
 # Whether requests route through the LangSmith gateway. Mirrors the truthiness
 # used by `langchain_core`'s gateway resolution.
