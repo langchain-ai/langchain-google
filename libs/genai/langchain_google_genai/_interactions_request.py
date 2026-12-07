@@ -13,7 +13,7 @@ import mimetypes
 import os
 import re
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -2832,9 +2832,9 @@ def _messages_to_interaction_steps(
         ),
         len(all_for_sys),
     )
-    if follows_stored_interaction and not prior_messages:
-        first_turn = 0
+    external_parent = follows_stored_interaction and not prior_messages
     active_offset = len(prior_messages or ())
+    native_system_indices: set[int] = set()
     for i, message in enumerate(all_for_sys):
         if (
             isinstance(message, SystemMessage)
@@ -2847,14 +2847,17 @@ def _messages_to_interaction_steps(
                     "Interactions API (v1beta)."
                 )
                 raise GoogleInvalidRequestError(error_msg)
-            if i < first_turn:
+            if i < first_turn and not external_parent:
                 error_msg = (
                     "Gemini `system_input` is only supported after the first turn."
                 )
                 raise GoogleInvalidRequestError(error_msg)
+            native_system_indices.add(i)
 
+    folded_system_indices: set[int] = set()
     if use_system_input:
-        system_instruction = _extract_system_text(all_for_sys[:first_turn])
+        folded_system_indices.update(set(range(first_turn)) - native_system_indices)
+        system_instruction = None
     elif delta_is_system_only and prior_messages and not allow_empty_input:
         # Stateful delta contains only trailing SystemMessage(s): keep prior system
         # instruction intact and promote the delta SystemMessage(s) into user_input.
@@ -2909,19 +2912,47 @@ def _messages_to_interaction_steps(
             )
             pending_tool_followup_media.clear()
 
-    pending_system: list[SystemMessage] = []
+    pending_system: dict[int, SystemMessage] = {}
+    placed_system: dict[int, tuple[int, ...]] = {}
     placement_error = (
         "Gemini `system_input` must immediately precede a user message after "
         "the current tool-calling loop has completed."
     )
+
+    def _fold_system(indices: Collection[int]) -> None:
+        if native_system_indices.intersection(indices):
+            raise GoogleInvalidRequestError(placement_error)
+        folded_system_indices.update(indices)
+
+    if use_system_input and prior_messages:
+        previous: BaseMessage | None = None
+        for i, message in enumerate(prior_messages):
+            if isinstance(message, SystemMessage):
+                if i >= first_turn:
+                    pending_system[i] = message
+                continue
+            if pending_system and not native_system_indices.intersection(
+                pending_system
+            ):
+                if (
+                    not _is_real_user_prompt(message)
+                    or isinstance(previous, (ToolMessage, FunctionMessage))
+                    or (isinstance(previous, AIMessage) and previous.tool_calls)
+                ):
+                    _fold_system(pending_system.keys())
+            pending_system.clear()
+            previous = message
+
     for idx, msg in enumerate(messages):
         if isinstance(msg, SystemMessage):
-            if use_system_input and active_offset + idx >= first_turn:
-                pending_system.append(msg)
+            system_idx = active_offset + idx
+            if use_system_input and system_idx not in folded_system_indices:
+                pending_system[system_idx] = msg
             continue
 
         if pending_system and not isinstance(msg, HumanMessage):
-            raise GoogleInvalidRequestError(placement_error)
+            _fold_system(pending_system.keys())
+            pending_system.clear()
 
         if isinstance(msg, HumanMessage):
             if pending_system:
@@ -2946,8 +2977,10 @@ def _messages_to_interaction_steps(
                         )
                     )
                 ):
-                    raise GoogleInvalidRequestError(placement_error)
-                _flush_tool_followup_media()
+                    _fold_system(pending_system.keys())
+                    pending_system.clear()
+                else:
+                    _flush_tool_followup_media()
             user_start = len(steps)
             if not msg.content:
                 if not allow_empty_input:
@@ -3020,12 +3053,14 @@ def _messages_to_interaction_steps(
                 _flush_tool_followup_media()
                 steps.append({"type": "user_input", "content": user_blocks})
                 if pending_system:
-                    step = _system_input_step(pending_system)
+                    step = _system_input_step(list(pending_system.values()))
                     if len(step) > 1:
                         steps.insert(user_start, step)
+                        placed_system[user_start] = tuple(pending_system)
                     pending_system.clear()
             elif pending_system:
-                raise GoogleInvalidRequestError(placement_error)
+                _fold_system(pending_system.keys())
+                pending_system.clear()
             elif (
                 not allow_empty_input
                 and has_non_tool_result
@@ -3099,15 +3134,22 @@ def _messages_to_interaction_steps(
         msg_err = f"Unexpected message with type {type(msg)} at position {idx}."
         raise GoogleInvalidRequestError(msg_err)
 
-    if pending_system:
-        raise GoogleInvalidRequestError(placement_error)
+    _fold_system(pending_system.keys())
     _flush_tool_followup_media()
 
-    if follows_stored_interaction and {step["type"] for step in steps} >= {
-        "system_input",
-        "function_result",
-    }:
-        raise GoogleInvalidRequestError(placement_error)
+    if (
+        follows_stored_interaction
+        and placed_system
+        and any(step["type"] == "function_result" for step in steps)
+    ):
+        for step_idx, indices in reversed(placed_system.items()):
+            _fold_system(indices)
+            del steps[step_idx]
+
+    if use_system_input:
+        system_instruction = _extract_system_text(
+            [all_for_sys[i] for i in sorted(folded_system_indices)]
+        )
 
     if not steps and promoted_delta_sys:
         steps.append(

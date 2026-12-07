@@ -378,6 +378,7 @@ def test_mid_conversation_system_input_on_wire(stateful: bool) -> None:
 
 def test_tool_only_system_input_can_follow_an_explicit_interaction_id() -> None:
     messages = [
+        SystemMessage("Base prompt"),
         SystemMessage(
             [
                 {
@@ -394,6 +395,7 @@ def test_tool_only_system_input_can_follow_an_explicit_interaction_id() -> None:
         ).create_kwargs
     )
     assert "tools" not in wire
+    assert wire["system_instruction"] == "Base prompt"
     assert wire["input"][0] == {
         "type": "system_input",
         "added_tools": [{"type": "function", "name": "lookup"}],
@@ -419,19 +421,78 @@ def test_stateless_system_input_replays_during_later_tool_loop() -> None:
     assert wire["store"] is False
     assert wire["input"][2]["type"] == "system_input"
     assert wire["input"][-1]["type"] == "function_result"
-    with pytest.raises(GoogleInvalidRequestError, match="must immediately precede"):
+    wire = _serialize_sdk_body(
         _prepare_interactions_request(
             model, [*messages, SystemMessage("Mid-loop"), HumanMessage("Too early")]
-        )
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Mid-loop"
+    assert [step["type"] for step in wire["input"]].count("system_input") == 1
 
 
-@pytest.mark.parametrize("tail", [[], [AIMessage("Not a user turn")]])
-def test_system_input_requires_next_user_turn(tail: list[AIMessage]) -> None:
-    with pytest.raises(GoogleInvalidRequestError, match="must immediately precede"):
+def test_explicit_interaction_id_keeps_leading_system_instruction() -> None:
+    wire = _serialize_sdk_body(
         _prepare_interactions_request(
             _llm(model=_SYSTEM_INPUT_MODEL),
-            [HumanMessage("Hi"), AIMessage("Hello"), SystemMessage("New rule"), *tail],
-        )
+            [SystemMessage("Be terse"), HumanMessage("Hi")],
+            previous_interaction_id="int_1",
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Be terse"
+    assert [step["type"] for step in wire["input"]] == ["user_input"]
+
+
+@pytest.mark.parametrize(
+    "tail", [[], [AIMessage("Not a user turn"), HumanMessage("Next")]]
+)
+def test_misplaced_system_text_falls_back_but_native_updates_raise(
+    tail: list[AIMessage | HumanMessage],
+) -> None:
+    model = _llm(model=_SYSTEM_INPUT_MODEL)
+    prefix = [
+        SystemMessage("Base prompt"),
+        HumanMessage("Hi"),
+        AIMessage("", tool_calls=[{"id": "call_1", "name": "lookup", "args": {}}]),
+        ToolMessage("Result", name="lookup", tool_call_id="call_1"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            model, [*prefix, SystemMessage("New rule"), *tail]
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Base prompt\n\nNew rule"
+    assert all(step["type"] != "system_input" for step in wire["input"])
+
+    native_update = SystemMessage(
+        [
+            {
+                "type": "system_input",
+                "removed_tools": [{"type": "function", "name": "lookup"}],
+            }
+        ]
+    )
+    with pytest.raises(GoogleInvalidRequestError, match="must immediately precede"):
+        _prepare_interactions_request(model, [*prefix, native_update, *tail])
+
+
+def test_stateful_continuation_resends_previously_folded_system_text() -> None:
+    messages = [
+        SystemMessage("Base prompt"),
+        HumanMessage("First turn"),
+        SystemMessage("Folded reminder"),
+        AIMessage("Answer"),
+        SystemMessage("Stored update"),
+        HumanMessage("Second turn"),
+        AIMessage("Answer", response_metadata={"interaction_id": "int_1"}),
+        HumanMessage("Third turn"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            _llm(model=_SYSTEM_INPUT_MODEL), messages, previous_interaction_id="int_1"
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Base prompt\n\nFolded reminder"
+    assert [step["type"] for step in wire["input"]] == ["user_input"]
 
 
 @pytest.mark.parametrize(

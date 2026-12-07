@@ -4696,7 +4696,8 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
 
     Gemini 4 Carbon, Neon, and Hydrogen on the Gemini Developer API (`v1beta`)
     accept mid-conversation `SystemMessage`s immediately before a `HumanMessage`.
-    The leading system prompt stays separate. To add or remove custom functions,
+    The leading system prompt and plain system messages that cannot be sent in
+    place are sent as `system_instruction`. To add or remove custom functions,
     include a native `{"type": "system_input", "added_tools": [...],
     "removed_tools": [...]}` block (optionally wrapped as `non_standard`) in the
     mid-conversation `SystemMessage`. Additions take full function definitions;
