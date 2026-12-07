@@ -68,6 +68,10 @@ from langchain_google_genai.chat_models import (
     GoogleRateLimitError,
     GoogleTimeoutError,
 )
+from tests.unit_tests._fake_interactions import (
+    _route_fake_interactions,  # noqa: F401
+    _use_fake_interactions,
+)
 
 MODEL_NAME = "gemini-3.8-flash"
 FAKE_KEY = "fake-api-key"
@@ -1167,7 +1171,7 @@ async def test_sync_and_async_background_polling_and_timeout() -> None:
     async_ia.get = AsyncMock(side_effect=[running, done])
 
     with (
-        patch.object(type(llm.client), "interactions", sync_ia, create=True),
+        _use_fake_interactions(llm, sync_ia=sync_ia),
         patch("langchain_google_genai._interactions_response.time.sleep"),
     ):
         res_sync = llm.invoke("Research TPUs")
@@ -1176,9 +1180,8 @@ async def test_sync_and_async_background_polling_and_timeout() -> None:
     assert res_sync.response_metadata["interaction_id"] == "int_bg"
     assert sync_ia.get.call_count == 2
 
-    aio_client = llm.async_client
     with (
-        patch.object(type(aio_client), "interactions", async_ia, create=True),
+        _use_fake_interactions(llm, async_ia=async_ia),
         patch(
             "langchain_google_genai._interactions_response.asyncio.sleep",
             new=AsyncMock(),
@@ -1201,7 +1204,7 @@ async def test_sync_and_async_background_polling_and_timeout() -> None:
         return val
 
     with (
-        patch.object(type(llm.client), "interactions", stuck_ia, create=True),
+        _use_fake_interactions(llm, sync_ia=stuck_ia),
         patch(
             "langchain_google_genai._interactions_response.time.monotonic",
             side_effect=_fake_mono,
@@ -1472,7 +1475,7 @@ async def test_unstamped_anthropic_signature_stripping_and_poll_false() -> None:
     sync_ic = Mock()
     sync_ic.create = Mock(return_value=in_prog)
     sync_ic.get = Mock()
-    with patch.object(type(llm.client), "interactions", sync_ic, create=True):
+    with _use_fake_interactions(llm, sync_ia=sync_ic):
         sync_res = llm.invoke("Summarize PEP 8", poll=False)
     assert sync_res.response_metadata["interaction_id"] == "int_bg_nopoll"
     assert sync_res.response_metadata["status"] == "in_progress"
@@ -1481,8 +1484,7 @@ async def test_unstamped_anthropic_signature_stripping_and_poll_false() -> None:
     async_ic = Mock()
     async_ic.create = AsyncMock(return_value=in_prog)
     async_ic.get = AsyncMock()
-    aio_client = llm.async_client
-    with patch.object(type(aio_client), "interactions", async_ic, create=True):
+    with _use_fake_interactions(llm, async_ia=async_ic):
         async_res = await llm.ainvoke("Summarize PEP 8", poll=False)
     assert async_res.response_metadata["interaction_id"] == "int_bg_nopoll"
     assert async_res.response_metadata["status"] == "in_progress"
@@ -1705,7 +1707,7 @@ def test_previous_interaction_id_metadata_and_v1_extras_media() -> None:
     )
     mock_ia = Mock()
     mock_ia.create = Mock(return_value=done_t2)
-    with patch.object(type(stateful_llm.client), "interactions", mock_ia, create=True):
+    with _use_fake_interactions(stateful_llm, sync_ia=mock_ia):
         out_t2 = stateful_llm.invoke([HumanMessage("hi"), r1, HumanMessage("next")])
     assert out_t2.response_metadata["previous_interaction_id"] == "int_t1"
     assert out_t2.response_metadata["interaction_id"] == "int_t2"
@@ -2234,14 +2236,13 @@ async def test_unary_multi_audio_async_url_fetch_timeout_and_guards(
             request=httpx2.Request("GET", url),
         )
 
-    aio_c = llm.async_client
     with (
         patch(
             "requests.get",
             side_effect=AssertionError("Blocking requests.get called in async!"),
         ),
         patch.object(httpx2.AsyncClient, "stream", _fake_async_stream),
-        patch.object(type(aio_c), "interactions", async_ic, create=True),
+        _use_fake_interactions(llm, async_ia=async_ic),
     ):
         a_out = await llm.ainvoke(
             [HumanMessage([{"type": "image", "url": "https://img.example.com/noext"}])]
@@ -2316,7 +2317,7 @@ def test_structured_output_include_raw_continuation_and_unknown_kw_warn(
     mock_ia = Mock()
     mock_ia.create = Mock(return_value=done)
     structured = llm.with_structured_output(AnswerCard, include_raw=True)
-    with patch.object(type(llm.client), "interactions", mock_ia, create=True):
+    with _use_fake_interactions(llm, sync_ia=mock_ia):
         out = cast("dict[str, Any]", structured.invoke("Capital of France?"))
     assert out["parsing_error"] is None
     assert out["parsed"] == AnswerCard(answer="Paris", confidence=99)
@@ -2389,7 +2390,7 @@ async def test_unary_http200_failed_status_retries_and_fails_fast_on_fatal() -> 
     )
     with (
         patch("tenacity.nap.time.sleep"),
-        patch.object(type(llm.client), "interactions", sync_ic, create=True),
+        _use_fake_interactions(llm, sync_ia=sync_ic),
     ):
         res_s = llm.invoke("hello")
     assert res_s.text == "ok"
@@ -2399,10 +2400,9 @@ async def test_unary_http200_failed_status_retries_and_fails_fast_on_fatal() -> 
     async_ic = Mock(
         create=AsyncMock(side_effect=[transient_empty, transient_empty, completed])
     )
-    aio_c = llm.async_client
     with (
         patch("asyncio.sleep", new=AsyncMock()),
-        patch.object(type(aio_c), "interactions", async_ic, create=True),
+        _use_fake_interactions(llm, async_ia=async_ic),
     ):
         res_a = await llm.ainvoke("hello")
     assert res_a.text == "ok"
@@ -2412,7 +2412,7 @@ async def test_unary_http200_failed_status_retries_and_fails_fast_on_fatal() -> 
     exhaust_ic = Mock(create=Mock(return_value=transient_empty))
     with (
         patch("tenacity.nap.time.sleep"),
-        patch.object(type(llm.client), "interactions", exhaust_ic, create=True),
+        _use_fake_interactions(llm, sync_ia=exhaust_ic),
         pytest.raises(GoogleInteractionsAPIError),
     ):
         llm.invoke("boom")
@@ -2488,7 +2488,7 @@ async def test_unary_http200_failed_status_retries_and_fails_fast_on_fatal() -> 
         fatal_s = Mock(create=Mock(return_value=fatal_inter))
         with (
             patch("tenacity.nap.time.sleep"),
-            patch.object(type(llm.client), "interactions", fatal_s, create=True),
+            _use_fake_interactions(llm, sync_ia=fatal_s),
             pytest.raises(expected_cls),
         ):
             llm.invoke("x")
@@ -3005,7 +3005,7 @@ def test_deep_research_background_default_store_false_override_and_audio_rate() 
     )
     with (
         patch("langchain_google_genai._interactions_response.time.sleep"),
-        patch.object(type(llm_dr_fg.client), "interactions", mock_dr, create=True),
+        _use_fake_interactions(llm_dr_fg, sync_ia=mock_dr),
     ):
         dr_res = llm_dr_fg.invoke("topic", background=False)
     assert mock_dr.create.call_args.kwargs["background"] is False
@@ -3019,7 +3019,7 @@ def test_deep_research_background_default_store_false_override_and_audio_rate() 
         )
     )
     with (
-        patch.object(type(llm_dr_fg.client), "interactions", mock_noid, create=True),
+        _use_fake_interactions(llm_dr_fg, sync_ia=mock_noid),
         pytest.raises(GoogleInteractionsAPIError, match="returned no id"),
     ):
         llm_dr_fg.invoke("topic")
@@ -3192,8 +3192,8 @@ async def test_ai_message_never_fetches_external_urls_and_schemes_ignore_case() 
                 "_bytes_from_url",
                 side_effect=AssertionError("ImageBytesLoader fetched AIMessage URL!"),
             ),
-            patch.object(type(llm.client), "interactions", sync_ic, create=True),
-            patch.object(type(llm.async_client), "interactions", async_ic, create=True),
+            _use_fake_interactions(llm, sync_ia=sync_ic),
+            _use_fake_interactions(llm, async_ia=async_ic),
         ):
             llm.invoke(history)
             await llm.ainvoke(history)
@@ -3652,7 +3652,7 @@ async def test_sync_and_async_httpx_media_fetch_parity_and_errors() -> None:
 
     # Sync `invoke` honors `model.client_args` custom transport end-to-end!
     mock_ia = Mock(create=Mock(return_value=done_ia))
-    with patch.object(type(configured.client), "interactions", mock_ia, create=True):
+    with _use_fake_interactions(configured, sync_ia=mock_ia):
         res_cfg = configured.invoke(img_msgs, timeout=3.0)
     assert res_cfg.text == "ok"
 
@@ -4795,7 +4795,7 @@ def test_interactions_unary_normalized_finish_reason() -> None:
             ],
         }
     )
-    with patch.object(type(llm.client), "interactions", sync_ia, create=True):
+    with _use_fake_interactions(llm, sync_ia=sync_ia):
         msg = llm.invoke("hi")
     assert msg.response_metadata["finish_reason"] == "MAX_TOKENS"
     assert msg.response_metadata["normalized_finish_reason"] == "length"
@@ -5233,8 +5233,8 @@ async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() 
     llm = _llm(use_previous_interaction_id=True)
 
     with (
-        patch.object(type(llm.client), "interactions", sync_ia, create=True),
-        patch.object(type(llm.async_client), "interactions", async_ia, create=True),
+        _use_fake_interactions(llm, sync_ia=sync_ia),
+        _use_fake_interactions(llm, async_ia=async_ia),
     ):
         # 1) Normal multi-turn append (unary): int_1 -> int_2 -> int_3
         h1 = HumanMessage("Turn 1")
@@ -5344,7 +5344,7 @@ async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() 
 
         # 7) output_version="v1" + dumpd/load round-trip preserves state & chains
         llm_v1 = _llm(use_previous_interaction_id=True, output_version="v1")
-        with patch.object(type(llm_v1.client), "interactions", sync_ia, create=True):
+        with _use_fake_interactions(llm_v1, sync_ia=sync_ia):
             ai_v1 = llm_v1.invoke([h1])
             assert ai_v1.response_metadata["output_version"] == "v1"
             with warnings.catch_warnings():
@@ -5363,7 +5363,7 @@ async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() 
         llm_sys = _llm(
             use_previous_interaction_id=True, convert_system_message_to_human=True
         )
-        with patch.object(type(llm_sys.client), "interactions", sync_ia, create=True):
+        with _use_fake_interactions(llm_sys, sync_ia=sync_ia):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", DeprecationWarning)
                 ai_sys = llm_sys.invoke([SystemMessage("Rule A"), h1])
@@ -5426,7 +5426,7 @@ async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() 
         prep_custom_bu = _prepare_interactions_request(llm_custom_url, [h1, ai1, h2])
     assert "previous_interaction_id" not in prep_custom_bu.create_kwargs
 
-    with patch.object(type(llm_vtx_a.client), "interactions", sync_ia, create=True):
+    with _use_fake_interactions(llm_vtx_a, sync_ia=sync_ia):
         ai_vtx = llm_vtx_a.invoke([h1])
     assert ai_vtx.additional_kwargs[_INTERACTION_STATE_KEY]["scope"] == {
         "backend": "vertexai",
@@ -5453,7 +5453,7 @@ async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() 
         )
     )
     with (
-        patch.object(type(llm.client), "interactions", err_404_mock, create=True),
+        _use_fake_interactions(llm, sync_ia=err_404_mock),
         pytest.raises(
             GoogleModelNotFoundError,
             match=r"previous_interaction_id='int_1'.*expired.*deleted",
@@ -5473,7 +5473,7 @@ async def test_stateful_turn_prefix_fingerprinting_branching_and_scope_checks() 
         )
     )
     with (
-        patch.object(type(llm.client), "interactions", err_400_mock, create=True),
+        _use_fake_interactions(llm, sync_ia=err_400_mock),
         pytest.raises(
             GoogleInvalidRequestError,
             match=r"previous_interaction_id='int_1'.*expired.*deleted",

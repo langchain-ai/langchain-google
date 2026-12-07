@@ -42,6 +42,10 @@ from langchain_google_genai.chat_models import (
     GoogleRateLimitError,
     GoogleTimeoutError,
 )
+from tests.unit_tests._fake_interactions import (
+    _inject_interactions,
+    _route_fake_interactions,  # noqa: F401
+)
 
 MODEL_NAME = "gemini-3.8-flash"
 FAKE_KEY = "fake-api-key"
@@ -220,8 +224,7 @@ def _wired_llm(
         use_interactions_api=True,
         **model_kwargs,
     )
-    object.__setattr__(llm.client, "_interactions", fake_ia)
-    object.__setattr__(llm.async_client, "_interactions", _AsyncClientAdapter(fake_ia))
+    _inject_interactions(llm, sync_ia=fake_ia, async_ia=_AsyncClientAdapter(fake_ia))
     return llm, fake_ia, s_stream, a_stream
 
 
@@ -2243,7 +2246,7 @@ async def test_multi_hop_automatic_continuation_audio_v3_and_interrupted_error(
         model=MODEL_NAME, google_api_key=FAKE_KEY, use_interactions_api=True
     )
     fake_err_ia = Mock(create=Mock(return_value=_InterruptingStream()))
-    object.__setattr__(llm_err.client, "_interactions", fake_err_ia)
+    _inject_interactions(llm_err, sync_ia=fake_err_ia)
     with pytest.raises(GoogleRateLimitError) as ce_info:
         list(llm_err.stream("go"))
     assert ce_info.value.__cause__ is mid_err
@@ -2590,8 +2593,7 @@ async def test_echoed_input_interleaved_media_poll_timeout_and_citations() -> No
     async_m = Mock(
         create=AsyncMock(return_value=queued), get=AsyncMock(return_value=done)
     )
-    object.__setattr__(bg_llm.client, "_interactions", sync_m)
-    object.__setattr__(bg_llm.async_client, "_interactions", async_m)
+    _inject_interactions(bg_llm, sync_ia=sync_m, async_ia=async_m)
     with patch("langchain_google_genai._interactions_stream.time.sleep"):
         assert next(iter(bg_llm.stream("q"))).text == "ok"
     assert sync_m.get.call_args.kwargs["timeout"] >= 1.0
@@ -3382,31 +3384,12 @@ async def test_premature_sse_eof_polling_status_update_metadata_and_audio_rate()
     with wave.open(io.BytesIO(ar_full.additional_kwargs["audio"]), "rb") as wf:
         assert wf.getframerate() == 16000
 
-    # Custom async mock accepting `automatic_continuation` while sync mock lacks `**kw`
     from langchain_google_genai._interactions_request import (
         _aprepare_interactions_request,
     )
 
     llm_ac = ChatGoogleGenerativeAI(
         model=MODEL_NAME, google_api_key=FAKE_KEY, use_interactions_api=True
-    )
-
-    def _sync_no_ac(*, input: Any, model: str, store: bool, timeout: Any) -> Any:
-        return (input, model, store, timeout)
-
-    async def _async_with_ac(
-        *,
-        input: Any,
-        model: str,
-        store: bool,
-        timeout: Any,
-        automatic_continuation: bool = True,
-    ) -> Any:
-        return (input, model, store, timeout, automatic_continuation)
-
-    object.__setattr__(llm_ac.client, "_interactions", Mock(create=_sync_no_ac))
-    object.__setattr__(
-        llm_ac.async_client, "_interactions", Mock(create=_async_with_ac)
     )
     aprep = await _aprepare_interactions_request(
         llm_ac, [HumanMessage("hi")], automatic_continuation=False

@@ -7,7 +7,6 @@ import base64
 import copy
 import enum
 import hashlib
-import inspect
 import json
 import logging
 import mimetypes
@@ -3689,17 +3688,7 @@ def _prepare_interactions_request(
         else:
             extra_body.setdefault("continuation_token", clean_cont_tok)
     if automatic_continuation is not None:
-        if _resolve_create_supports_automatic_continuation(
-            model_instance, is_async=is_async_call
-        ):
-            create_kwargs["automatic_continuation"] = bool(automatic_continuation)
-        elif bool(automatic_continuation):
-            warnings.warn(
-                "Installed 'google-genai' version does not support client-side "
-                "'automatic_continuation'; upgrade to 'google-genai>=2.34.0'.",
-                UserWarning,
-                stacklevel=2,
-            )
+        create_kwargs["automatic_continuation"] = bool(automatic_continuation)
 
     if kw:
         logger.warning(
@@ -3739,61 +3728,6 @@ def _prepare_interactions_request(
         interaction_scope=interaction_scope,
         include_system_in_hash=include_system_in_hash,
     )
-
-
-def _resolve_create_supports_automatic_continuation(
-    model_instance: Any, *, is_async: bool = False
-) -> bool:
-    """Return True when the active SDK/mock `interactions.create` accepts the kwarg."""
-    client = getattr(
-        model_instance, "async_client" if is_async else "client", None
-    ) or getattr(model_instance, "client", None)
-    if client is None:
-        return False
-    injected = getattr(client, "_interactions", None)
-    cls_ia = getattr(type(client), "interactions", None)
-    has_patched = "interactions" in getattr(client, "__dict__", {}) or (
-        cls_ia is not None and not isinstance(cls_ia, property)
-    )
-    if (
-        has_patched
-        or not type(client).__module__.startswith("google.genai.")
-        or (
-            injected is not None
-            and not type(injected).__module__.startswith("google.genai.")
-        )
-    ):
-        target_ia = (
-            getattr(client, "interactions", None)
-            if has_patched or injected is None
-            else injected
-        )
-        create_fn = getattr(target_ia, "create", None)
-        if not callable(create_fn):
-            return False
-        try:
-            params = inspect.signature(create_fn).parameters
-        except (TypeError, ValueError):
-            return True
-        return "automatic_continuation" in params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-    try:
-        if is_async:
-            from google.genai._gaos.google_genai import AsyncGeminiNextGenInteractions
-
-            return (
-                "automatic_continuation"
-                in inspect.signature(AsyncGeminiNextGenInteractions.create).parameters
-            )
-        from google.genai._gaos.google_genai import GeminiNextGenInteractions
-
-        return (
-            "automatic_continuation"
-            in inspect.signature(GeminiNextGenInteractions.create).parameters
-        )
-    except Exception:
-        return False
 
 
 def _coerce_http_options(raw_http_opts: Any) -> HttpOptions | None:

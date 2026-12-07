@@ -1033,9 +1033,7 @@ def _clone_sdk_config(sdk_cfg: Any, **updates: Any) -> Any:
 
 def _disable_sdk_internal_interactions_retries(interactions_client: Any) -> None:
     """Disable internal `_gaos` retries on a private Interactions client wrapper."""
-    if _InteractionsRetryConfig is None or not type(
-        interactions_client
-    ).__module__.startswith("google.genai."):
+    if _InteractionsRetryConfig is None:
         return
     sdk_cfg = getattr(interactions_client, "sdk_configuration", None)
     retry_cfg = getattr(sdk_cfg, "retry_config", None)
@@ -1126,37 +1124,16 @@ def _get_scoped_interactions_client(
 ) -> tuple[Any, Any]:
     """Return `(interactions_client, ephemeral_httpx_client)` without mutating `client`.
 
-    Preserves injected unit-test mocks (`MagicMock` / custom fakes on `_interactions`),
-    keeps a thread-safe private Interactions wrapper per `ChatGoogleGenerativeAI` keyed
-    by the active `target_client` so `model.client` reassignments invalidate stale
-    wrappers cleanly, and creates a per-request scoped clone when `http_options`
-    overrides `base_url`, `client_args`/`async_client_args`, or
+    Keeps a thread-safe private Interactions wrapper per `ChatGoogleGenerativeAI`
+    keyed by the active `target_client` so `model.client` reassignments invalidate
+    stale wrappers cleanly, and creates a per-request scoped clone when
+    `http_options` overrides `base_url`, `client_args`/`async_client_args`, or
     `httpx_client`/`httpx_async_client`.
     """
     target_client = model_instance.async_client if is_async else model_instance.client
     if target_client is None:
         msg = "Client not initialized."
         raise ValueError(msg)
-
-    injected = getattr(target_client, "_interactions", None)
-    cls_interactions = getattr(type(target_client), "interactions", None)
-    has_patched_attr = "interactions" in getattr(target_client, "__dict__", {}) or (
-        cls_interactions is not None and not isinstance(cls_interactions, property)
-    )
-    is_mock_client = (
-        has_patched_attr
-        or not type(target_client).__module__.startswith("google.genai.")
-        or (
-            injected is not None
-            and not type(injected).__module__.startswith("google.genai.")
-        )
-    )
-    if is_mock_client:
-        return (
-            target_client.interactions
-            if has_patched_attr or injected is None
-            else injected
-        ), None
 
     cleanup = getattr(model_instance, "_client_cleanup", None)
     if not isinstance(cleanup, _ClientCleanup):
