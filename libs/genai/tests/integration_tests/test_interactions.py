@@ -17,6 +17,7 @@ from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     HumanMessage,
+    SystemMessage,
     ToolMessage,
 )
 from langchain_core.runnables import ConfigurableField
@@ -28,6 +29,7 @@ pytestmark = pytest.mark.flaky(retries=3, delay=1)
 
 _FLASH_MODEL = "gemini-3.8-flash"
 _OVERRIDE_MODEL = "gemini-3.6-flash"
+_SYSTEM_INPUT_MODEL = "gemini-4-hydrogen"
 _DEEP_RESEARCH_AGENT = "deep-research-preview-04-2026"
 _VERTEX_INTERACTIONS_LOCATIONS = frozenset({"global", "us", "eu"})
 _YOUTUBE_URL = "https://www.youtube.com/watch?v=GbzEDgcuGJU"
@@ -823,3 +825,86 @@ def test_empty_and_signed_empty_ai_message_stateless_replay(
         )
         assert res.response_metadata.get("status") == "completed"
         assert "OK" in res.text.upper()
+
+
+# `system_input` is only supported on the Gemini Developer API, so these tests
+# don't take `backend_config` and never run against Vertex AI.
+@pytest.mark.parametrize("stateful", [False, True])
+def test_mid_conversation_system_message(stateful: bool) -> None:
+    """A mid-conversation `SystemMessage` is sent in place and followed."""
+    llm = ChatGoogleGenerativeAI(
+        model=_SYSTEM_INPUT_MODEL,
+        use_interactions_api=True,
+        use_previous_interaction_id=stateful,
+        timeout=90,
+    )
+    messages: list[Any] = [
+        SystemMessage("You are a helpful assistant."),
+        HumanMessage("Name one primary color. Reply with one word."),
+    ]
+    messages.append(llm.invoke(messages))
+    messages += [
+        SystemMessage("From now on, end every reply with the word ZEBRA."),
+        HumanMessage("Name another primary color."),
+    ]
+    reply = llm.invoke(messages)
+    assert reply.response_metadata.get("status") == "completed"
+    assert "ZEBRA" in reply.text.upper()
+    if stateful:
+        assert (
+            reply.response_metadata.get("previous_interaction_id")
+            == (messages[2].response_metadata["interaction_id"])
+        )
+
+
+@pytest.mark.parametrize("stateful", [False, True])
+def test_mid_conversation_tool_updates(stateful: bool) -> None:
+    """`system_input` tool updates add and remove functions mid-conversation."""
+    lookup_order = {
+        "type": "function",
+        "name": "lookup_order",
+        "description": "Look up the shipping status of an order.",
+        "parameters": {
+            "type": "object",
+            "properties": {"order_id": {"type": "string"}},
+            "required": ["order_id"],
+        },
+    }
+    escalate = {
+        "type": "function",
+        "name": "escalate_to_human",
+        "description": "Hand the conversation off to a human support agent.",
+        "parameters": {
+            "type": "object",
+            "properties": {"reason": {"type": "string"}},
+            "required": ["reason"],
+        },
+    }
+    llm = ChatGoogleGenerativeAI(
+        model=_SYSTEM_INPUT_MODEL,
+        use_interactions_api=True,
+        use_previous_interaction_id=stateful,
+        timeout=90,
+    ).bind_tools([lookup_order])
+    messages: list[Any] = [
+        SystemMessage("You are a support agent. Use tools when they apply."),
+        HumanMessage("Hi, I have a question about my order."),
+    ]
+    messages.append(llm.invoke(messages))
+    messages += [
+        SystemMessage(
+            [
+                {
+                    "type": "system_input",
+                    "added_tools": [escalate],
+                    "removed_tools": [{"type": "function", "name": "lookup_order"}],
+                }
+            ]
+        ),
+        HumanMessage(
+            "Order 4821 never arrived and I want to talk to a person. "
+            "Use whichever tool is available."
+        ),
+    ]
+    reply = llm.invoke(messages)
+    assert [call["name"] for call in reply.tool_calls] == ["escalate_to_human"]
