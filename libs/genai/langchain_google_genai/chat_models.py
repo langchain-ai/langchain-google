@@ -5032,14 +5032,17 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         if self.profile is None:
             model_id = re.sub(r"-\d{3}$", "", _normalize_gemini_model_name(self.model))
             self.profile = _get_default_model_profile(model_id)
-            if self._use_interactions_api({}):
+            if self.profile.get("mid_conversation_system_messages"):
                 from langchain_google_genai._interactions_request import (
                     _request_supports_system_input,
                 )
 
-                if _request_supports_system_input(self, {}):
-                    self.profile["mid_conversation_system_messages"] = True
-                    self.profile["mid_conversation_tools"] = True
+                if not (
+                    self._use_interactions_api({})
+                    and _request_supports_system_input(self, {})
+                ):
+                    self.profile.pop("mid_conversation_system_messages", None)
+                    self.profile.pop("mid_conversation_tools", None)
         return self
 
     def _ensure_client_cleanup(self) -> _ClientCleanup | None:

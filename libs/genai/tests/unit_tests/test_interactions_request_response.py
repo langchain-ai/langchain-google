@@ -434,12 +434,17 @@ def test_system_input_requires_next_user_turn(tail: list[AIMessage]) -> None:
         )
 
 
-def test_system_input_profile_requires_default_interactions_route() -> None:
-    enabled = _llm(model=_SYSTEM_INPUT_MODEL)
+@pytest.mark.parametrize(
+    "model_name", ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon-001"]
+)
+def test_system_input_profile_requires_default_interactions_route(
+    model_name: str,
+) -> None:
+    enabled = _llm(model=model_name)
     assert enabled.profile is not None
     assert enabled.profile["mid_conversation_system_messages"]
     assert enabled.profile["mid_conversation_tools"]
-    disabled = _llm(model=_SYSTEM_INPUT_MODEL, use_interactions_api=False)
+    disabled = _llm(model=model_name, use_interactions_api=False)
     assert not (disabled.profile or {}).get("mid_conversation_system_messages")
     assert not (_llm().profile or {}).get("mid_conversation_tools")
 
@@ -457,9 +462,20 @@ def test_system_input_profile_requires_default_interactions_route() -> None:
     ],
 )
 def test_system_input_model_generation(model_name: str, supported: bool) -> None:
-    profile = _llm(model=model_name).profile or {}
-    assert bool(profile.get("mid_conversation_system_messages")) is supported
-    assert bool(profile.get("mid_conversation_tools")) is supported
+    model = _llm(model=model_name)
+    messages = [
+        HumanMessage("Hi"),
+        AIMessage("Hello"),
+        SystemMessage("New rule"),
+        HumanMessage("Next turn"),
+    ]
+    prep = _prepare_interactions_request(model, messages)
+    assert (
+        any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
+        is supported
+    )
+    if "-test" in model_name or not supported:
+        assert not (model.profile or {}).get("mid_conversation_tools")
 
 
 def test_assistant_step_order_interleaved_segments_and_signatures() -> None:

@@ -51,17 +51,23 @@ reasoning_effort_levels = ["low", "medium", "high"]
 reasoning_effort_default = "medium"
 
 [overrides."gemini-4-carbon"]
+mid_conversation_system_messages = true
+mid_conversation_tools = true
 max_output_tokens = 65536
 temperature = false
 reasoning_effort_levels = ["low", "medium", "high"]
 reasoning_effort_default = "medium"
 
 [overrides."gemini-4-hydrogen"]
+mid_conversation_system_messages = true
+mid_conversation_tools = true
 temperature = false
 reasoning_effort_levels = ["low", "medium", "high", "xhigh"]
 reasoning_effort_default = "high"
 
 [overrides."gemini-4-neon"]
+mid_conversation_system_messages = true
+mid_conversation_tools = true
 temperature = false
 reasoning_effort_levels = ["low", "medium", "high", "xhigh"]
 reasoning_effort_default = "high"

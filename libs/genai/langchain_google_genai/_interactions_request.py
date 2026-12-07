@@ -64,6 +64,7 @@ from langchain_google_genai.chat_models import (
     _HTTPX_UNSUPPORTED_PROTOCOL_ERRORS,
     _INTERACTIONS_AUTO_MODEL_PREFIXES,
     _PROVIDER_RESOLVED_HOSTS,
+    ChatGoogleGenerativeAI,
     ChatGoogleGenerativeAIError,
     GoogleConnectionError,
     GoogleInvalidRequestError,
@@ -3242,55 +3243,42 @@ def _resolve_interactions_api_version(
     return None
 
 
-def _supports_system_input(
-    model_instance: Any,
-    effective_model: str,
-    *,
-    is_agent: bool,
-    api_version: str | None = None,
-    base_url: str | None = None,
+def _request_supports_system_input(
+    model_instance: ChatGoogleGenerativeAI,
+    kwargs: Mapping[str, Any],
+    per_req_http: HttpOptions | None = None,
+    per_req_base_url: str | None = None,
 ) -> bool:
-    """Check whether a model interaction supports in-place system updates."""
-    model_name = _normalize_gemini_model_name(effective_model)
+    """Check whether an Interactions request supports in-place system updates."""
+    mk = model_instance.model_kwargs
+    effective_model = kwargs.get("model") or mk.get("model") or model_instance.model
+    model_name = _normalize_gemini_model_name(str(effective_model))
     generation = re.match(r"gemini-(\d+)(?:[.-]|$)", model_name)
+    agent = kwargs.get("agent") or model_instance.agent or mk.get("agent")
+    agent_config = (
+        kwargs.get("agent_config")
+        or model_instance.agent_config
+        or mk.get("agent_config")
+    )
+    client = model_instance.client
     if (
-        is_agent
-        or getattr(model_instance, "_use_vertexai", False)
-        or getattr(model_instance, "convert_system_message_to_human", False)
+        client is None
+        or client.vertexai
+        or agent is not None
+        or agent_config is not None
+        or model_instance.convert_system_message_to_human
         or generation is None
         or int(generation[1]) < 4
         or re.match(r"gemini-4-argon(?:-|$)", model_name)
     ):
         return False
+    api_version = kwargs.get("api_version") or (
+        per_req_http.api_version if per_req_http else None
+    )
     resolved = _resolve_interactions_api_version(
-        model_instance, api_version, per_request_base_url=base_url
+        model_instance, api_version, per_request_base_url=per_req_base_url
     )
-    api_client = getattr(getattr(model_instance, "client", None), "_api_client", None)
-    client_version = getattr(
-        getattr(api_client, "_http_options", None), "api_version", None
-    )
-    return (resolved or model_instance.api_version or client_version) == "v1beta"
-
-
-def _request_supports_system_input(
-    model_instance: Any,
-    kwargs: Mapping[str, Any],
-    per_req_http: HttpOptions | None = None,
-    per_req_base_url: str | None = None,
-) -> bool:
-    """Resolve the same system-input mode before sync and async history slicing."""
-    mk = model_instance.model_kwargs
-    return _supports_system_input(
-        model_instance,
-        str(kwargs.get("model") or mk.get("model") or model_instance.model),
-        is_agent=any(
-            (kwargs.get(key) or getattr(model_instance, key) or mk.get(key)) is not None
-            for key in ("agent", "agent_config")
-        ),
-        api_version=kwargs.get("api_version")
-        or (per_req_http.api_version if per_req_http else None),
-        base_url=per_req_base_url,
-    )
+    return (resolved or client._api_client._http_options.api_version) == "v1beta"
 
 
 def _prepare_interactions_request(
