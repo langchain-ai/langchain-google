@@ -369,6 +369,15 @@ def _canonical_message_type(msg: BaseMessage) -> str:
     return str(getattr(msg, "type", type(msg).__name__))
 
 
+def _has_system_input_block(message: BaseMessage) -> bool:
+    """Return True when a `SystemMessage` carries a native `system_input` block."""
+    return (
+        isinstance(message, SystemMessage)
+        and isinstance(message.content, list)
+        and any(_gemini_system_input_block(block) for block in message.content)
+    )
+
+
 def _compute_interaction_prefix_hash(
     messages: Sequence[BaseMessage],
     *,
@@ -382,14 +391,18 @@ def _compute_interaction_prefix_hash(
     `convert_system_message_to_human=True` folds every system message into
     `input`. Pass `"after_first_turn"` when only system messages after the first
     turn are sent in `input`, as `system_input` steps, and leading ones remain
-    `system_instruction`.
+    `system_instruction`. Leading native `system_input` blocks are still hashed,
+    since they are sent as steps when continuing an explicit interaction.
     """
     canonical_msgs: list[dict[str, Any]] = []
     seen_non_system = False
     for msg in messages:
         if isinstance(msg, SystemMessage) and not (
             include_system is True
-            or (include_system == "after_first_turn" and seen_non_system)
+            or (
+                include_system == "after_first_turn"
+                and (seen_non_system or _has_system_input_block(msg))
+            )
         ):
             continue
         seen_non_system = True
@@ -2846,11 +2859,7 @@ def _messages_to_interaction_steps(
     active_offset = len(prior_messages or ())
     native_system_indices: set[int] = set()
     for i, message in enumerate(all_for_sys):
-        if (
-            isinstance(message, SystemMessage)
-            and isinstance(message.content, list)
-            and any(_gemini_system_input_block(block) for block in message.content)
-        ):
+        if _has_system_input_block(message):
             if not use_system_input:
                 error_msg = (
                     "`system_input` requires a supported Gemini model on the "
@@ -3329,11 +3338,12 @@ def _request_supports_system_input(
     resolved = _resolve_interactions_api_version(
         model_instance, api_version, per_request_base_url=per_req_base_url
     )
-    # The client is always built from these settings in `validate_environment`
+    # The client is always built from these settings in `validate_environment`;
+    # the SDK reads `GOOGLE_GENAI_API_VERSION=beta` as `v1beta`
     default_version = _default_api_version(
         model_instance.api_version, vertexai=False
     ) or os.getenv("GOOGLE_GENAI_API_VERSION")
-    return (resolved or default_version) == "v1beta"
+    return (resolved or default_version) in ("v1beta", "beta")
 
 
 def _prepare_interactions_request(

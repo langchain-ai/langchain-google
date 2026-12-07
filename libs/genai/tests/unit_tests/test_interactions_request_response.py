@@ -604,6 +604,48 @@ def test_system_input_prefix_hash_ignores_leading_system_messages(
     assert any("Skipping stored" in str(w.message) for w in caught) is not chained
 
 
+def test_system_input_prefix_hash_includes_leading_native_updates() -> None:
+    from langchain_google_genai._interactions_request import (
+        _compute_interaction_prefix_hash,
+    )
+
+    def _hash(*leading: SystemMessage) -> str:
+        return _compute_interaction_prefix_hash(
+            [*leading, HumanMessage("Next turn")], include_system="after_first_turn"
+        )
+
+    update = SystemMessage(
+        [
+            {
+                "type": "non_standard",
+                "value": {"type": "system_input", "removed_tools": ["lookup"]},
+            }
+        ]
+    )
+    assert _hash(SystemMessage("Prompt v1")) == _hash(SystemMessage("Prompt v2"))
+    assert _hash(update) != _hash()
+
+
+@pytest.mark.parametrize(
+    ("env_version", "supported"), [("beta", True), ("v1beta", True), ("v1", False)]
+)
+def test_system_input_respects_api_version_env(
+    monkeypatch: pytest.MonkeyPatch, env_version: str, supported: bool
+) -> None:
+    monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", env_version)
+    messages = [
+        HumanMessage("Hi"),
+        AIMessage("Hello"),
+        SystemMessage("New rule"),
+        HumanMessage("Next turn"),
+    ]
+    prep = _prepare_interactions_request(_llm(model=_SYSTEM_INPUT_MODEL), messages)
+    assert (
+        any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
+        is supported
+    )
+
+
 def test_assistant_step_order_interleaved_segments_and_signatures() -> None:
     sig_a = base64.b64encode(b"real-sig-A").decode("ascii")
     sig_b = base64.b64encode(b"real-sig-B").decode("ascii")
