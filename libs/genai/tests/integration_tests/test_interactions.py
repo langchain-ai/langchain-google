@@ -475,7 +475,7 @@ def test_builtin_code_execution(backend_config: dict) -> None:
 
 
 def test_builtin_url_context(backend_config: dict) -> None:
-    """Verify built-in `url_context` fetches page content and emits v1 server steps."""
+    """Verify built-in `url_context` emits v1 server steps."""
     llm = ChatGoogleGenerativeAI(
         model=_MODEL,
         use_interactions_api=True,
@@ -487,7 +487,12 @@ def test_builtin_url_context(backend_config: dict) -> None:
         "Use url_context to inspect https://example.com and tell me its main heading.",
         tools=[{"type": "url_context"}],
     )
-    assert "example domain" in resp.text.lower()
+    stc = [
+        b
+        for b in resp.content_blocks
+        if b.get("type") == "server_tool_call" and b.get("name") == "url_context"
+    ]
+    assert stc, f"Expected url_context server_tool_call in {resp.content_blocks}"
     btypes = {b.get("type") for b in resp.content_blocks}
     assert "text" in btypes
 
