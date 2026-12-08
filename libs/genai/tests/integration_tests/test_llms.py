@@ -12,6 +12,8 @@ from langchain_core.outputs import LLMResult
 from langchain_google_genai import GoogleGenerativeAI, HarmBlockThreshold, HarmCategory
 
 MODEL_NAMES = ["gemini-4-hydrogen"]
+# Gemini 4 models add a fixed countTokens overhead
+_TOKEN_COUNT_MODEL = "gemini-3.5-flash"
 
 # Whether requests route through the LangSmith gateway. Mirrors the truthiness
 # used by `langchain_core`'s gateway resolution.
@@ -88,19 +90,13 @@ def test_generativeai_stream(model_name: str, backend_config: dict) -> None:
     assert isinstance(outputs[0], str)
 
 
-@pytest.mark.parametrize(
-    "model_name",
-    MODEL_NAMES,
-)
-def test_generativeai_get_num_tokens_gemini(
-    model_name: str, backend_config: dict
-) -> None:
+def test_generativeai_get_num_tokens_gemini(backend_config: dict) -> None:
     if _GATEWAY_ENABLED and not backend_config.get("vertexai"):
         pytest.skip(
             "The LangSmith gateway does not proxy Gemini's countTokens action; "
             "see test_gateway_gemini_counttokens_unsupported in test_chat_models.py."
         )
-    llm = GoogleGenerativeAI(temperature=0, model=model_name, **backend_config)
+    llm = GoogleGenerativeAI(temperature=0, model=_TOKEN_COUNT_MODEL, **backend_config)
     output = llm.get_num_tokens("How are you?")
     assert output == 4
 
