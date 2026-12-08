@@ -808,6 +808,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
         "reasoning_effort_levels": [
             "low",
             "medium",
@@ -844,6 +846,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
         "reasoning_effort_levels": [
             "low",
             "medium",
@@ -881,6 +885,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
         "reasoning_effort_levels": [
             "low",
             "medium",
