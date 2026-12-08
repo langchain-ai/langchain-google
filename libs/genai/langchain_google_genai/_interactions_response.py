@@ -38,6 +38,7 @@ from langchain_google_genai._interactions_request import (
     _compute_interaction_prefix_hash,
     _normalize_signature_b64,
     _prepare_interactions_request,
+    _SystemHashMode,
 )
 from langchain_google_genai.chat_models import (
     _FUNCTION_CALL_THOUGHT_SIGNATURES_MAP_KEY,
@@ -641,7 +642,11 @@ def _slice_output_steps(steps: Sequence[Any]) -> list[Any]:
     """Return only assistant output steps following any echoed input steps."""
     cut = 0
     for idx, step in enumerate(steps):
-        if _get_field(step, "type") in ("user_input", "function_result"):
+        if _get_field(step, "type") in (
+            "user_input",
+            "system_input",
+            "function_result",
+        ):
             cut = idx + 1
     return list(steps[cut:])
 
@@ -656,7 +661,7 @@ def _interaction_to_result(
     previous_interaction_id: str | None = None,
     prefix_messages: Sequence[BaseMessage] | None = None,
     interaction_scope: Mapping[str, str | None] | None = None,
-    include_system_in_hash: bool = False,
+    include_system_in_hash: _SystemHashMode = False,
 ) -> ChatResult:
     """Convert a completed `Interaction` into a LangChain `ChatResult`."""
     eff_model = str(

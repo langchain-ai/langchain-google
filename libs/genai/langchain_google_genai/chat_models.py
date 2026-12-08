@@ -719,6 +719,15 @@ _INTERACTIONS_ENV_TRUTHY = frozenset({"1", "true", "yes"})
 _INTERACTIONS_ENV_FALSY = frozenset({"0", "false", "no"})
 
 
+def _gemini_system_input_block(block: object) -> Mapping[str, Any] | None:
+    """Recognize a native system-input block, optionally wrapped as non-standard."""
+    if isinstance(block, Mapping) and block.get("type") == "non_standard":
+        block = block.get("value")
+    if isinstance(block, Mapping) and block.get("type") == "system_input":
+        return block
+    return None
+
+
 def _parse_use_interactions_api_env() -> bool | None:
     """Parse `LANGCHAIN_GOOGLE_USE_INTERACTIONS_API` into a bool or `None`."""
     raw = os.environ.get(_INTERACTIONS_ENV_VAR)
@@ -2758,6 +2767,11 @@ def _parse_chat_history(
     ]
     for i, message in enumerate(messages_without_tool_messages):
         if isinstance(message, SystemMessage):
+            if isinstance(message.content, list) and any(
+                _gemini_system_input_block(block) for block in message.content
+            ):
+                msg = "`system_input` requires the Gemini Interactions API (v1beta)."
+                raise GoogleInvalidRequestError(msg)
             system_parts = _convert_to_parts(message.content, model=model)
             if i == 0:
                 system_instruction = Content(parts=system_parts)
@@ -4671,6 +4685,16 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         local stream or background poll does not cancel the remote run — call
         `client.interactions.cancel(interaction_id)` explicitly to stop server-side
         execution.
+
+    Gemini 4 Carbon, Neon, and Hydrogen on the Gemini Developer API (`v1beta`)
+    accept mid-conversation `SystemMessage`s immediately before a `HumanMessage`.
+    The leading system prompt and plain system messages that cannot be sent in
+    place are sent as `system_instruction`. To add or remove custom functions,
+    include a native `{"type": "system_input", "added_tools": [...],
+    "removed_tools": [...]}` block (optionally wrapped as `non_standard`) in the
+    mid-conversation `SystemMessage`. Additions take full function definitions;
+    removals take `{"type": "function", "name": ...}` references. Keep the original
+    top-level tools bound, and wait until any tool-calling loop has completed.
     """
 
     use_previous_interaction_id: bool = False
@@ -4998,14 +5022,20 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                 raise ValueError(msg)
             self.client = Client(api_key=google_api_key, http_options=http_options)
         self._client_cleanup = _ClientCleanup(self.client)
-        return self
-
-    @model_validator(mode="after")
-    def _set_model_profile(self) -> Self:
-        """Set model profile if not overridden."""
         if self.profile is None:
             model_id = re.sub(r"-\d{3}$", "", _normalize_gemini_model_name(self.model))
             self.profile = _get_default_model_profile(model_id)
+            if self.profile.get("mid_conversation_system_messages"):
+                from langchain_google_genai._interactions_request import (
+                    _request_supports_system_input,
+                )
+
+                if not (
+                    self._use_interactions_api({})
+                    and _request_supports_system_input(self, {})
+                ):
+                    self.profile.pop("mid_conversation_system_messages", None)
+                    self.profile.pop("mid_conversation_tools", None)
         return self
 
     def _ensure_client_cleanup(self) -> _ClientCleanup | None:

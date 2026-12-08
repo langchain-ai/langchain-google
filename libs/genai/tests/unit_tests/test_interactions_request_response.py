@@ -318,6 +318,332 @@ def test_system_join_promotion_empty_human_double_messages_and_prefill() -> None
         )
 
 
+_SYSTEM_INPUT_MODEL = "gemini-4-hydrogen"
+
+
+@pytest.mark.parametrize("stateful", [False, True])
+def test_mid_conversation_system_input_on_wire(stateful: bool) -> None:
+    model = _llm(model=_SYSTEM_INPUT_MODEL, use_previous_interaction_id=stateful)
+    original = {
+        "type": "function",
+        "name": "lookup",
+        "parameters": {"type": "object", "properties": {}},
+    }
+    added = {"type": "function", "name": "escalate", "parameters": {"type": "object"}}
+    removed = {"type": "function", "name": "lookup"}
+    messages = [
+        SystemMessage("Initial instruction"),
+        HumanMessage("First turn"),
+        AIMessage(
+            "First answer",
+            response_metadata={
+                "model_provider": "google_genai",
+                "interaction_id": "int_1",
+                "stored": True,
+            },
+        ),
+        SystemMessage("New rule"),
+        SystemMessage(
+            [
+                {
+                    "type": "non_standard",
+                    "value": {
+                        "type": "system_input",
+                        "added_tools": [added],
+                        "removed_tools": [removed],
+                    },
+                }
+            ]
+        ),
+        HumanMessage("Next turn"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(model, messages, tools=[original]).create_kwargs
+    )
+    assert wire["system_instruction"] == "Initial instruction"
+    assert wire["tools"] == [original]
+    assert wire.get("previous_interaction_id") == ("int_1" if stateful else None)
+    assert [step["type"] for step in wire["input"]] == (
+        [] if stateful else ["user_input", "model_output"]
+    ) + ["system_input", "user_input"]
+    assert wire["input"][-2] == {
+        "type": "system_input",
+        "content": [{"type": "text", "text": "New rule"}],
+        "added_tools": [added],
+        "removed_tools": [removed],
+    }
+
+
+def test_tool_only_system_input_can_follow_an_explicit_interaction_id() -> None:
+    messages = [
+        SystemMessage("Base prompt"),
+        SystemMessage(
+            [
+                {
+                    "type": "system_input",
+                    "added_tools": [{"type": "function", "name": "lookup"}],
+                }
+            ]
+        ),
+        HumanMessage("Look it up"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            _llm(model=_SYSTEM_INPUT_MODEL), messages, previous_interaction_id="int_1"
+        ).create_kwargs
+    )
+    assert "tools" not in wire
+    assert wire["system_instruction"] == "Base prompt"
+    assert wire["input"][0] == {
+        "type": "system_input",
+        "added_tools": [{"type": "function", "name": "lookup"}],
+    }
+    with pytest.raises(GoogleInvalidRequestError, match="supported Gemini model"):
+        _prepare_interactions_request(_llm(), messages, previous_interaction_id="int_1")
+
+
+def test_stateless_system_input_replays_during_later_tool_loop() -> None:
+    model = _llm(model=_SYSTEM_INPUT_MODEL)
+    call = {"id": "call_1", "name": "lookup", "args": {}}
+    messages = [
+        HumanMessage("First turn"),
+        AIMessage("Answer"),
+        SystemMessage("Keep answers short"),
+        HumanMessage("Second turn"),
+        AIMessage("", tool_calls=[call]),
+        ToolMessage("Result", name="lookup", tool_call_id="call_1"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(model, messages).create_kwargs
+    )
+    assert wire["store"] is False
+    assert wire["input"][2]["type"] == "system_input"
+    assert wire["input"][-1]["type"] == "function_result"
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            model, [*messages, SystemMessage("Mid-loop"), HumanMessage("Too early")]
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Mid-loop"
+    assert [step["type"] for step in wire["input"]].count("system_input") == 1
+
+
+def test_explicit_interaction_id_keeps_leading_system_instruction() -> None:
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            _llm(model=_SYSTEM_INPUT_MODEL),
+            [SystemMessage("Be terse"), HumanMessage("Hi")],
+            previous_interaction_id="int_1",
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Be terse"
+    assert [step["type"] for step in wire["input"]] == ["user_input"]
+
+
+@pytest.mark.parametrize(
+    "tail", [[], [AIMessage("Not a user turn"), HumanMessage("Next")]]
+)
+def test_misplaced_system_text_falls_back_but_native_updates_raise(
+    tail: list[AIMessage | HumanMessage],
+) -> None:
+    model = _llm(model=_SYSTEM_INPUT_MODEL)
+    prefix = [
+        SystemMessage("Base prompt"),
+        HumanMessage("Hi"),
+        AIMessage("", tool_calls=[{"id": "call_1", "name": "lookup", "args": {}}]),
+        ToolMessage("Result", name="lookup", tool_call_id="call_1"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            model, [*prefix, SystemMessage("New rule"), *tail]
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Base prompt\n\nNew rule"
+    assert all(step["type"] != "system_input" for step in wire["input"])
+
+    native_update = SystemMessage(
+        [
+            {
+                "type": "system_input",
+                "removed_tools": [{"type": "function", "name": "lookup"}],
+            }
+        ]
+    )
+    with pytest.raises(GoogleInvalidRequestError, match="must immediately precede"):
+        _prepare_interactions_request(model, [*prefix, native_update, *tail])
+
+
+def test_stateful_continuation_resends_previously_folded_system_text() -> None:
+    messages = [
+        SystemMessage("Base prompt"),
+        HumanMessage("First turn"),
+        SystemMessage("Folded reminder"),
+        AIMessage("Answer"),
+        SystemMessage("Stored update"),
+        HumanMessage("Second turn"),
+        AIMessage("Answer", response_metadata={"interaction_id": "int_1"}),
+        HumanMessage("Third turn"),
+    ]
+    wire = _serialize_sdk_body(
+        _prepare_interactions_request(
+            _llm(model=_SYSTEM_INPUT_MODEL), messages, previous_interaction_id="int_1"
+        ).create_kwargs
+    )
+    assert wire["system_instruction"] == "Base prompt\n\nFolded reminder"
+    assert [step["type"] for step in wire["input"]] == ["user_input"]
+
+
+@pytest.mark.parametrize(
+    "model_name", ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon-001"]
+)
+def test_system_input_profile_requires_default_interactions_route(
+    model_name: str,
+) -> None:
+    enabled = _llm(model=model_name)
+    assert enabled.profile is not None
+    assert enabled.profile["mid_conversation_system_messages"]
+    assert enabled.profile["mid_conversation_tools"]
+    disabled = _llm(model=model_name, use_interactions_api=False)
+    assert not (disabled.profile or {}).get("mid_conversation_system_messages")
+    assert not (_llm().profile or {}).get("mid_conversation_tools")
+
+
+@pytest.mark.parametrize(
+    ("model_name", "supported"),
+    [
+        ("gemini-4-carbon", True),
+        ("gemini-4-neon-001", True),
+        ("gemini-5-test", False),
+        ("gemini-4-argon", False),
+        ("gemini-4-argon-001", False),
+        ("gemini-3.8-flash", False),
+    ],
+)
+def test_system_input_model_generation(model_name: str, supported: bool) -> None:
+    model = _llm(model=model_name)
+    messages = [
+        HumanMessage("Hi"),
+        AIMessage("Hello"),
+        SystemMessage("New rule"),
+        HumanMessage("Next turn"),
+    ]
+    prep = _prepare_interactions_request(model, messages)
+    assert (
+        any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
+        is supported
+    )
+    if not supported:
+        assert not (model.profile or {}).get("mid_conversation_tools")
+
+
+def test_system_input_follows_per_request_model_override() -> None:
+    messages = [
+        HumanMessage("Hi"),
+        AIMessage("Hello"),
+        SystemMessage("New rule"),
+        HumanMessage("Next turn"),
+    ]
+    prep = _prepare_interactions_request(_llm(), messages, model=_SYSTEM_INPUT_MODEL)
+    assert any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
+
+
+@pytest.mark.parametrize(
+    ("edited", "chained"),
+    [("leading", True), ("mid_conversation", False)],
+)
+def test_system_input_prefix_hash_ignores_leading_system_messages(
+    edited: str, chained: bool
+) -> None:
+    seen_calls: list[dict[str, Any]] = []
+
+    def _fake_create(**kwargs: Any) -> dict[str, Any]:
+        seen_calls.append(copy.deepcopy(kwargs))
+        return {
+            "id": f"int_{len(seen_calls)}",
+            "model": _SYSTEM_INPUT_MODEL,
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": "reply"}],
+                }
+            ],
+        }
+
+    llm = _llm(model=_SYSTEM_INPUT_MODEL, use_previous_interaction_id=True)
+    sync_ia = Mock(create=Mock(side_effect=_fake_create))
+    with _use_fake_interactions(llm, sync_ia=sync_ia):
+        turn_1 = [
+            SystemMessage("Prompt v1"),
+            HumanMessage("First turn"),
+            AIMessage("Answer"),
+            SystemMessage("Update v1"),
+            HumanMessage("Second turn"),
+        ]
+        ai = llm.invoke(turn_1)
+        leading = "Prompt v2" if edited == "leading" else "Prompt v1"
+        update = "Update v2" if edited == "mid_conversation" else "Update v1"
+        turn_2 = [
+            SystemMessage(leading),
+            *turn_1[1:3],
+            SystemMessage(update),
+            turn_1[4],
+            ai,
+            HumanMessage("Third turn"),
+        ]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            llm.invoke(turn_2)
+
+    assert seen_calls[-1].get("previous_interaction_id") == (
+        "int_1" if chained else None
+    )
+    assert seen_calls[-1]["system_instruction"] == leading
+    assert any("Skipping stored" in str(w.message) for w in caught) is not chained
+
+
+def test_system_input_prefix_hash_includes_leading_native_updates() -> None:
+    from langchain_google_genai._interactions_request import (
+        _compute_interaction_prefix_hash,
+    )
+
+    def _hash(*leading: SystemMessage) -> str:
+        return _compute_interaction_prefix_hash(
+            [*leading, HumanMessage("Next turn")], include_system="after_first_turn"
+        )
+
+    update = SystemMessage(
+        [
+            {
+                "type": "non_standard",
+                "value": {"type": "system_input", "removed_tools": ["lookup"]},
+            }
+        ]
+    )
+    assert _hash(SystemMessage("Prompt v1")) == _hash(SystemMessage("Prompt v2"))
+    assert _hash(update) != _hash()
+
+
+@pytest.mark.parametrize(
+    ("env_version", "supported"), [("beta", True), ("v1beta", True), ("v1", False)]
+)
+def test_system_input_respects_api_version_env(
+    monkeypatch: pytest.MonkeyPatch, env_version: str, supported: bool
+) -> None:
+    monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", env_version)
+    messages = [
+        HumanMessage("Hi"),
+        AIMessage("Hello"),
+        SystemMessage("New rule"),
+        HumanMessage("Next turn"),
+    ]
+    prep = _prepare_interactions_request(_llm(model=_SYSTEM_INPUT_MODEL), messages)
+    assert (
+        any(step["type"] == "system_input" for step in prep.create_kwargs["input"])
+        is supported
+    )
+
+
 def test_assistant_step_order_interleaved_segments_and_signatures() -> None:
     sig_a = base64.b64encode(b"real-sig-A").decode("ascii")
     sig_b = base64.b64encode(b"real-sig-B").decode("ascii")

@@ -12,9 +12,9 @@ import mimetypes
 import os
 import re
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
 import filetype  # type: ignore[import-untyped]
@@ -30,7 +30,7 @@ from langchain_core.messages import (
 )
 from langchain_core.messages.content import is_data_content_block
 
-from langchain_google_genai._common import SafetySettingDict
+from langchain_google_genai._common import SafetySettingDict, _default_api_version
 from langchain_google_genai._compat import (
     _MEDIA_PROCESSING_TOOL_NAME,
     _REASONING_BLOCK_TYPES,
@@ -59,10 +59,13 @@ from langchain_google_genai.chat_models import (
     _HTTPX_TIMEOUT_TYPES,
     _INTERACTIONS_AUTO_MODEL_PREFIXES,
     _PROVIDER_RESOLVED_HOSTS,
+    ChatGoogleGenerativeAI,
     ChatGoogleGenerativeAIError,
     GoogleInvalidRequestError,
     _block_signature,
     _function_call_signatures_from_content,
+    _gemini_system_input_block,
+    _get_default_model_profile,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
     _is_rebuilt_tool_call_block,
@@ -76,6 +79,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_INTERACTIONS_TIMEOUT_S = 600.0
 _DEFAULT_POLLING_INTERVAL_S = 2.0
 _INTERACTION_STATE_KEY = "__gemini_interaction_state__"
+_SystemHashMode = bool | Literal["after_first_turn"]
 _SKIP_THOUGHT_SIGNATURE_B64 = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
 
 _AUDIO_FORMAT_MAP: dict[str, str] = {
@@ -143,7 +147,7 @@ class _InteractionsPreparedRequest:
     httpx_async_client_override: Any = None
     prefix_messages: list[BaseMessage] | None = None
     interaction_scope: dict[str, str | None] | None = None
-    include_system_in_hash: bool = False
+    include_system_in_hash: _SystemHashMode = False
 
 
 def _strip_model_prefix(raw_model: str) -> str:
@@ -355,22 +359,43 @@ def _canonical_message_type(msg: BaseMessage) -> str:
     return str(getattr(msg, "type", type(msg).__name__))
 
 
+def _has_system_input_block(message: BaseMessage) -> bool:
+    """Return True when a `SystemMessage` carries a native `system_input` block."""
+    return (
+        isinstance(message, SystemMessage)
+        and isinstance(message.content, list)
+        and any(_gemini_system_input_block(block) for block in message.content)
+    )
+
+
 def _compute_interaction_prefix_hash(
     messages: Sequence[BaseMessage],
     *,
-    include_system: bool = False,
+    include_system: _SystemHashMode = False,
 ) -> str:
     """Return a 32-char SHA-256 hex digest of canonical conversation history.
 
     `SystemMessage` items are excluded by default because `system_instruction` is
     interaction-scoped and re-sent every turn (so dynamic system prompts do not
     invalidate `previous_interaction_id`). Pass `include_system=True` when
-    `convert_system_message_to_human=True` folds system messages into `input`.
+    `convert_system_message_to_human=True` folds every system message into
+    `input`. Pass `"after_first_turn"` when only system messages after the first
+    turn are sent in `input`, as `system_input` steps, and leading ones remain
+    `system_instruction`. Leading native `system_input` blocks are still hashed,
+    since they are sent as steps when continuing an explicit interaction.
     """
     canonical_msgs: list[dict[str, Any]] = []
+    seen_non_system = False
     for msg in messages:
-        if isinstance(msg, SystemMessage) and not include_system:
+        if isinstance(msg, SystemMessage) and not (
+            include_system is True
+            or (
+                include_system == "after_first_turn"
+                and (seen_non_system or _has_system_input_block(msg))
+            )
+        ):
             continue
+        seen_non_system = True
         entry: dict[str, Any] = {
             "type": _canonical_message_type(msg),
             "name": getattr(msg, "name", None),
@@ -503,7 +528,7 @@ def _resolve_stateful_slicing(
     explicit_store: bool | None,
     continuation_token: str | None = None,
     current_scope: Mapping[str, str | None] | None = None,
-    include_system_in_hash: bool = False,
+    include_system_in_hash: _SystemHashMode = False,
     warn_on_mismatch: bool = True,
 ) -> tuple[str | None, list[BaseMessage] | None, list[BaseMessage]]:
     """Resolve `(prev_id, prior_messages, active_messages)` respecting `store=False`."""
@@ -1820,6 +1845,65 @@ def _extract_system_text(
     return "\n\n".join(chunks) if chunks else None
 
 
+def _system_input_step(messages: Sequence[SystemMessage]) -> dict[str, Any]:
+    """Combine adjacent system messages into one text and function update step."""
+    content: list[dict[str, Any]] = []
+    updates: dict[str, list[Mapping[str, Any]]] = {}
+
+    def append_text(block: object) -> None:
+        if isinstance(block, str):
+            text = block
+        elif (
+            isinstance(block, Mapping)
+            and block.get("type") in ("text", "text-plain", None)
+            and isinstance(block.get("text"), str)
+        ):
+            text = block["text"]
+        else:
+            msg = (
+                "Gemini `system_input` only supports text content and function updates."
+            )
+            raise GoogleInvalidRequestError(msg)
+        if text:
+            content.append({"type": "text", "text": text})
+
+    for message in messages:
+        blocks = (
+            [message.content] if isinstance(message.content, str) else message.content
+        )
+        for block in blocks:
+            native = _gemini_system_input_block(block)
+            if native is None:
+                append_text(block)
+                continue
+            parts = native.get("content", [])
+            if not isinstance(parts, list):
+                msg = "Gemini `system_input.content` must be a list of text blocks."
+                raise GoogleInvalidRequestError(msg)
+            for part in parts:
+                append_text(part)
+            for key in ("added_tools", "removed_tools"):
+                if key not in native:
+                    continue
+                tools = native[key]
+                if not isinstance(tools, list) or any(
+                    not isinstance(tool, Mapping)
+                    or tool.get("type") != "function"
+                    or not isinstance(tool.get("name"), str)
+                    or not tool["name"]
+                    for tool in tools
+                ):
+                    msg = f"Gemini `system_input.{key}` requires named function tools."
+                    raise GoogleInvalidRequestError(msg)
+                updates.setdefault(key, []).extend(tools)
+
+    return {
+        "type": "system_input",
+        **({"content": content} if content else {}),
+        **{key: tools for key, tools in updates.items() if tools},
+    }
+
+
 def _is_empty_human_text_block(block: Mapping[str, Any]) -> bool:
     """Return True when `block` is a plain text mapping carrying only empty text."""
     btype = block.get("type")
@@ -2385,6 +2469,8 @@ def _messages_to_interaction_steps(
     default_resolution: Any = None,
     prior_messages: Sequence[BaseMessage] | None = None,
     allow_empty_input: bool = False,
+    use_system_input: bool = False,
+    follows_stored_interaction: bool = False,
 ) -> tuple[str | None, list[dict[str, Any]]]:
     """Translate LangChain messages into `(system_instruction, steps)`."""
     if convert_system_message_to_human:
@@ -2403,7 +2489,38 @@ def _messages_to_interaction_steps(
     )
 
     promoted_delta_sys: str | None = None
-    if delta_is_system_only and prior_messages and not allow_empty_input:
+    all_for_sys = [*prior_messages, *messages] if prior_messages else messages
+    first_turn = next(
+        (
+            i
+            for i, message in enumerate(all_for_sys)
+            if not isinstance(message, SystemMessage)
+        ),
+        len(all_for_sys),
+    )
+    external_parent = follows_stored_interaction and not prior_messages
+    active_offset = len(prior_messages or ())
+    native_system_indices: set[int] = set()
+    for i, message in enumerate(all_for_sys):
+        if _has_system_input_block(message):
+            if not use_system_input:
+                error_msg = (
+                    "`system_input` requires a supported Gemini model on the "
+                    "Interactions API (v1beta)."
+                )
+                raise GoogleInvalidRequestError(error_msg)
+            if i < first_turn and not external_parent:
+                error_msg = (
+                    "Gemini `system_input` is only supported after the first turn."
+                )
+                raise GoogleInvalidRequestError(error_msg)
+            native_system_indices.add(i)
+
+    folded_system_indices: set[int] = set()
+    if use_system_input:
+        folded_system_indices.update(set(range(first_turn)) - native_system_indices)
+        system_instruction = None
+    elif delta_is_system_only and prior_messages and not allow_empty_input:
         # Stateful delta contains only trailing SystemMessage(s): keep prior system
         # instruction intact and promote the delta SystemMessage(s) into user_input.
         system_instruction = (
@@ -2416,7 +2533,6 @@ def _messages_to_interaction_steps(
         # Turn 1's SystemMessage is already embedded in Turn 1's stored HumanMessage.
         system_instruction = _extract_system_text(messages)
     else:
-        all_for_sys = [*prior_messages, *messages] if prior_messages else messages
         system_instruction = _extract_system_text(all_for_sys)
 
     image_loader = ImageBytesLoader()
@@ -2458,11 +2574,76 @@ def _messages_to_interaction_steps(
             )
             pending_tool_followup_media.clear()
 
+    pending_system: dict[int, SystemMessage] = {}
+    placed_system: dict[int, tuple[int, ...]] = {}
+    placement_error = (
+        "Gemini `system_input` must immediately precede a user message after "
+        "the current tool-calling loop has completed."
+    )
+
+    def _fold_system(indices: Collection[int]) -> None:
+        if native_system_indices.intersection(indices):
+            raise GoogleInvalidRequestError(placement_error)
+        folded_system_indices.update(indices)
+
+    if use_system_input and prior_messages:
+        previous: BaseMessage | None = None
+        for i, message in enumerate(prior_messages):
+            if isinstance(message, SystemMessage):
+                if i >= first_turn:
+                    pending_system[i] = message
+                continue
+            if pending_system and not native_system_indices.intersection(
+                pending_system
+            ):
+                if (
+                    not _is_real_user_prompt(message)
+                    or isinstance(previous, (ToolMessage, FunctionMessage))
+                    or (isinstance(previous, AIMessage) and previous.tool_calls)
+                ):
+                    _fold_system(pending_system.keys())
+            pending_system.clear()
+            previous = message
+
     for idx, msg in enumerate(messages):
         if isinstance(msg, SystemMessage):
+            system_idx = active_offset + idx
+            if use_system_input and system_idx not in folded_system_indices:
+                pending_system[system_idx] = msg
             continue
 
+        if pending_system and not isinstance(msg, HumanMessage):
+            _fold_system(pending_system.keys())
+            pending_system.clear()
+
         if isinstance(msg, HumanMessage):
+            if pending_system:
+                if (
+                    not _is_real_user_prompt(msg)
+                    or (
+                        steps
+                        and steps[-1]["type"] in ("function_result", "function_call")
+                    )
+                    or (
+                        not steps
+                        and prior_messages
+                        and isinstance(prior_messages[-1], AIMessage)
+                        and prior_messages[-1].tool_calls
+                    )
+                    or (
+                        isinstance(msg.content, list)
+                        and any(
+                            isinstance(block, Mapping)
+                            and block.get("type") == "tool_result"
+                            for block in msg.content
+                        )
+                    )
+                ):
+                    _fold_system(pending_system.keys())
+                    pending_system.clear()
+                else:
+                    _flush_tool_followup_media()
+            user_start = len(steps)
             if not msg.content:
                 if not allow_empty_input:
                     warnings.warn(
@@ -2531,6 +2712,15 @@ def _messages_to_interaction_steps(
             if user_blocks:
                 _flush_tool_followup_media()
                 steps.append({"type": "user_input", "content": user_blocks})
+                if pending_system:
+                    step = _system_input_step(list(pending_system.values()))
+                    if len(step) > 1:
+                        steps.insert(user_start, step)
+                        placed_system[user_start] = tuple(pending_system)
+                    pending_system.clear()
+            elif pending_system:
+                _fold_system(pending_system.keys())
+                pending_system.clear()
             elif (
                 not allow_empty_input
                 and has_non_tool_result
@@ -2602,7 +2792,22 @@ def _messages_to_interaction_steps(
         msg_err = f"Unexpected message with type {type(msg)} at position {idx}."
         raise GoogleInvalidRequestError(msg_err)
 
+    _fold_system(pending_system.keys())
     _flush_tool_followup_media()
+
+    if (
+        follows_stored_interaction
+        and placed_system
+        and any(step["type"] == "function_result" for step in steps)
+    ):
+        for step_idx, indices in reversed(placed_system.items()):
+            _fold_system(indices)
+            del steps[step_idx]
+
+    if use_system_input:
+        system_instruction = _extract_system_text(
+            [all_for_sys[i] for i in sorted(folded_system_indices)]
+        )
 
     if not steps and promoted_delta_sys:
         steps.append(
@@ -2738,6 +2943,48 @@ def _resolve_interactions_api_version(
     return None
 
 
+def _request_supports_system_input(
+    model_instance: ChatGoogleGenerativeAI,
+    kwargs: Mapping[str, Any],
+    per_req_http: HttpOptions | None = None,
+    per_req_base_url: str | None = None,
+) -> bool:
+    """Check whether an Interactions request supports in-place system updates."""
+    mk = model_instance.model_kwargs
+    effective_model = kwargs.get("model") or mk.get("model") or model_instance.model
+    model_id = re.sub(
+        r"-\d{3}$", "", _normalize_gemini_model_name(str(effective_model))
+    )
+    agent = kwargs.get("agent") or model_instance.agent or mk.get("agent")
+    agent_config = (
+        kwargs.get("agent_config")
+        or model_instance.agent_config
+        or mk.get("agent_config")
+    )
+    if (
+        model_instance._use_vertexai  # type: ignore[attr-defined]
+        or agent is not None
+        or agent_config is not None
+        or model_instance.convert_system_message_to_human
+        or not _get_default_model_profile(model_id).get(
+            "mid_conversation_system_messages"
+        )
+    ):
+        return False
+    api_version = kwargs.get("api_version") or (
+        per_req_http.api_version if per_req_http else None
+    )
+    resolved = _resolve_interactions_api_version(
+        model_instance, api_version, per_request_base_url=per_req_base_url
+    )
+    # The client is always built from these settings in `validate_environment`;
+    # the SDK reads `GOOGLE_GENAI_API_VERSION=beta` as `v1beta`
+    default_version = _default_api_version(
+        model_instance.api_version, vertexai=False
+    ) or os.getenv("GOOGLE_GENAI_API_VERSION")
+    return (resolved or default_version) in ("v1beta", "beta")
+
+
 def _prepare_interactions_request(
     model_instance: Any,
     messages: Sequence[BaseMessage],
@@ -2839,8 +3086,13 @@ def _prepare_interactions_request(
     interaction_scope = _build_interaction_scope(
         model_instance, base_url_override=per_req_base_url
     )
-    include_system_in_hash = bool(
-        getattr(model_instance, "convert_system_message_to_human", False)
+    use_system_input = _request_supports_system_input(
+        model_instance, kwargs, per_req_http, per_req_base_url
+    )
+    include_system_in_hash: _SystemHashMode = (
+        "after_first_turn"
+        if use_system_input
+        else bool(getattr(model_instance, "convert_system_message_to_human", False))
     )
 
     prev_id, prior_msgs, active_messages = _resolve_stateful_slicing(
@@ -2949,6 +3201,8 @@ def _prepare_interactions_request(
         ),
         prior_messages=prior_msgs,
         allow_empty_input=clean_cont_tok is not None,
+        use_system_input=use_system_input,
+        follows_stored_interaction=prev_id is not None,
     )
     if isinstance(explicit_sys, str) and explicit_sys:
         system_instruction = (
