@@ -252,6 +252,10 @@ def test_http_options() -> None:
     options = classifier._http_options
 
     assert options.base_url == "https://example.com"
+    assert options.headers is not None
+    assert "user-agent" in options.headers
+    assert "langchain-google-genai" in options.headers["user-agent"]
+    assert "GoogleGenAIClassifier" in options.headers["user-agent"]
     assert options.timeout == 2500
     assert options.retry_options is not None
     assert options.retry_options.attempts == 1

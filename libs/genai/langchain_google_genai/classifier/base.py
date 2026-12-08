@@ -14,6 +14,7 @@ from langchain_core.utils import secret_from_env
 from pydantic import ConfigDict, Field, SecretStr, model_validator
 from typing_extensions import override
 
+from langchain_google_genai._common import get_user_agent
 from langchain_google_genai.classifier._input import (
     _to_decision_input,
     _to_decision_questions,
@@ -208,8 +209,10 @@ class GoogleGenAIClassifier(BaseDecisionModel):
 
     @property
     def _http_options(self) -> types.HttpOptions:
+        _, user_agent = get_user_agent("GoogleGenAIClassifier")
         return types.HttpOptions(
             base_url=self.base_url,
+            headers={"user-agent": user_agent},
             timeout=int(self.timeout * 1000) if self.timeout is not None else None,
             retry_options=(
                 types.HttpRetryOptions(attempts=self.max_retries)
