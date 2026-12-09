@@ -806,7 +806,7 @@ wheels = [
 
 [[package]]
 name = "langchain-core"
-version = "1.9.2"
+version = "1.9.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -822,9 +822,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "uuid-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/fb/2dcac350b7613ddb3f48ab1b7078d5de1ab89380d87a34ec9ccb43e26328/langchain_core-1.9.2.tar.gz", hash = "sha256:52d852ce8265d81841e1daf577a641fd39a622f681035f22ce15c76997f17064", size = 1036845, upload-time = "2026-12-07T02:05:18.657Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/5f/436d99f6a6b38abce39308821252a64a84266850b549b6a4ec909c211005/langchain_core-1.9.3.tar.gz", hash = "sha256:a92523cb5010380be076003aab4c08639a420197c9a4a76e120b08d4c5a5dcd6", size = 1040210, upload-time = "2026-12-09T19:29:50.715Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/08/c5/48edcefcb3139daf02d2758940b9705748c7142d25e93e752399080ae53c/langchain_core-1.9.2-py3-none-any.whl", hash = "sha256:db029a1725c307cc2f525d03329e1fccec32f347e0293d9ec5afb58b2f123717", size = 595724, upload-time = "2026-12-07T02:05:16.701Z" },
+    { url = "https://files.pythonhosted.org/packages/80/b6/d5f77d203011283bfb97ff6fd6c5b9f986a0bb6fa753eb0f976c57e39bbb/langchain_core-1.9.3-py3-none-any.whl", hash = "sha256:50793cb59df4c466f0542c0be211f6461f0d49c033f35530003b89145ac3663a", size = 597253, upload-time = "2026-12-09T19:29:48.97Z" },
 ]
 
 [[package]]
@@ -873,7 +873,7 @@ typing = [
 requires-dist = [
     { name = "filetype", specifier = ">=1.2.0" },
     { name = "google-genai", specifier = ">=3.7.0" },
-    { name = "langchain-core", specifier = ">=1.9.2,<2.0.0" },
+    { name = "langchain-core", specifier = ">=1.9.3,<2.0.0" },
     { name = "pydantic", specifier = ">=2.0.0" },
 ]
 
