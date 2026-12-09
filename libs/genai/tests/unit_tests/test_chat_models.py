@@ -8982,9 +8982,16 @@ def _stream_llm(parts_per_chunk: list[list[Part]]) -> AIMessageChunk:
     assert llm.client is not None
 
     def mock_stream(**_kwargs: Any) -> Iterator[GenerateContentResponse]:
-        for parts in parts_per_chunk:
+        for i, parts in enumerate(parts_per_chunk, start=1):
+            # Gemini puts the finish reason on the last chunk.
+            last = i == len(parts_per_chunk)
             yield GenerateContentResponse(
-                candidates=[Candidate(content=Content(parts=parts))]
+                candidates=[
+                    Candidate(
+                        content=Content(parts=parts),
+                        finish_reason=FinishReason.STOP if last else None,
+                    )
+                ]
             )
 
     with patch.object(

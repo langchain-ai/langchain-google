@@ -45,6 +45,7 @@ from google.genai.client import Client
 from google.genai.errors import ClientError, ServerError
 from google.genai.types import (
     Blob,
+    BlockedReason,
     Candidate,
     CodeExecutionResult,
     Content,
@@ -127,6 +128,7 @@ from langchain_core.runnables import (
 )
 from langchain_core.tools import BaseTool
 from langchain_core.utils import get_pydantic_field_names
+from langchain_core.utils._gateway import _resolve_gateway_base_url
 from langchain_core.utils.function_calling import (
     convert_to_json_schema,
     convert_to_openai_tool,
@@ -3361,6 +3363,28 @@ def _mark_streamed_tool_call(gen: ChatGenerationChunk, saw_tool_call: bool) -> b
     return saw_tool_call
 
 
+def _base_url_string(base_url: str | dict | None) -> str | None:
+    """Return the endpoint from `base_url`, which may be a `client_options` dict."""
+    if isinstance(base_url, dict):
+        endpoint = base_url.get("api_endpoint")
+        return endpoint if isinstance(endpoint, str) else None
+    return base_url
+
+
+def _is_google_api_url(url: str | None) -> bool:
+    """Return whether `url` is unset or on a `googleapis.com` host."""
+    if not url:
+        return True
+    host = urlparse(url if "://" in url else f"https://{url}").hostname or ""
+    return host == "googleapis.com" or host.endswith(".googleapis.com")
+
+
+def _prompt_was_blocked(feedback: Any) -> bool:
+    """Return whether Gemini blocked the prompt itself."""
+    reason = getattr(feedback, "block_reason", None)
+    return reason is not None and reason != BlockedReason.BLOCKED_REASON_UNSPECIFIED
+
+
 def _response_to_result(
     response: GenerateContentResponse,
     stream: bool = False,
@@ -3538,6 +3562,9 @@ def _response_to_result(
         response_metadata: dict[str, Any] = {"model_provider": "google_genai"}
         if response.prompt_feedback:
             response_metadata["prompt_feedback"] = response.prompt_feedback.model_dump()
+            if _prompt_was_blocked(response.prompt_feedback):
+                # A blocked prompt ends the response, so mark it as finished.
+                response_metadata["normalized_finish_reason"] = "content_filter"
         if stream:
             generations = [
                 ChatGenerationChunk(
@@ -4543,6 +4570,8 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     """
 
     _client_cleanup: _ClientCleanup = PrivateAttr()
+    _base_url_from_gateway: bool = PrivateAttr(default=False)
+    """Whether the base URL was set by the LangSmith gateway at construction."""
     _env_use_interactions_api: bool | None = PrivateAttr(default=None)
 
     stop: list[str] | None = Field(default=None, alias="stop_sequences")
@@ -4872,6 +4901,28 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         """
         all_required_field_names = get_pydantic_field_names(cls)
         return _build_model_kwargs(values, all_required_field_names)
+
+    @model_validator(mode="after")
+    def _record_gateway_base_url(self) -> Self:
+        """Note whether the base URL came from the LangSmith gateway."""
+        gateway_url = _resolve_gateway_base_url("gemini")
+        base_url = _base_url_string(self.base_url)
+        self._base_url_from_gateway = bool(
+            gateway_url and base_url and base_url.rstrip("/") == gateway_url.rstrip("/")
+        )
+        return self
+
+    def _requires_finish_signal(self) -> bool:
+        """Require a finish signal by default only on Google's own API.
+
+        Every complete Gemini stream ends with a `finish_reason`, a blocked
+        prompt, or a terminal Interactions status. A custom `base_url` may not.
+        """
+        if self.require_finish_signal is not None:
+            return self.require_finish_signal
+        if self._base_url_from_gateway:
+            return True
+        return _is_google_api_url(_base_url_string(self.base_url))
 
     @model_validator(mode="after")
     def _set_langchain_google_genai_version(self) -> Self:
