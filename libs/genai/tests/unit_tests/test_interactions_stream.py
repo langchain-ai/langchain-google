@@ -1427,7 +1427,8 @@ def test_finish_reason_mapping_and_eof_fallback(
     assert full.response_metadata["finish_reason"] == expected_reason
     assert chunks[-1].chunk_position == "last"
 
-    # Early EOF without interaction.completed still sets chunk_position='last' + usage
+    # Early EOF before any status still sets chunk_position='last' + usage, but
+    # carries no finish reason because the stream was cut off.
     eof_events = [
         _sse(
             {"event_type": "step.start", "index": 0, "step": {"type": "model_output"}}
@@ -1445,9 +1446,10 @@ def test_finish_reason_mapping_and_eof_fallback(
             "usage": {"total_input_tokens": 4, "total_output_tokens": 2},
         },
     ]
-    llm_eof, _, _, _ = _wired_llm(eof_events)
+    llm_eof, _, _, _ = _wired_llm(eof_events, require_finish_signal=False)
     eof_chunks = list(llm_eof.stream("hi"))
     assert eof_chunks[-1].chunk_position == "last"
+    assert "finish_reason" not in eof_chunks[-1].response_metadata
     assert eof_chunks[-1].usage_metadata is not None
     assert eof_chunks[-1].usage_metadata["input_tokens"] == 4
 

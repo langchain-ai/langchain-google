@@ -21,6 +21,11 @@ from langchain_core.exceptions import IncompleteStreamError
 from langchain_core.utils._gateway import langsmith_gateway
 
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import GoogleInteractionsAPIError
+from tests.unit_tests._fake_interactions import (
+    _route_fake_interactions,  # noqa: F401  (autouse fixture)
+)
+from tests.unit_tests.test_interactions_stream import _sse, _wired_llm
 
 MODEL_NAME = "gemini-2.5-flash"
 FAKE_API_KEY = "fake-api-key"
@@ -231,3 +236,58 @@ def test_default_is_on_with_gateway_env(monkeypatch: pytest.MonkeyPatch) -> None
     llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key="lsv2_pt_example")
     assert llm.base_url
     assert llm._requires_finish_signal() is True
+
+
+# --- Interactions API ---
+
+_CREATED: dict[str, Any] = {
+    "event_type": "interaction.created",
+    "interaction": {"id": "int_1", "status": "in_progress", "model": MODEL_NAME},
+}
+_TEXT_STEP: list[dict[str, Any]] = [
+    {"event_type": "step.start", "index": 0, "step": {"type": "model_output"}},
+    {"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": "Hel"}},
+    {"event_type": "step.delta", "index": 0, "delta": {"type": "text", "text": "lo"}},
+    {"event_type": "step.stop", "index": 0},
+]
+
+
+def _completed(status: str) -> dict[str, Any]:
+    return {
+        "event_type": "interaction.completed",
+        "interaction": {"id": "int_1", "status": status, "model": MODEL_NAME},
+    }
+
+
+def _interactions_model(events: list[dict[str, Any]], **kwargs: Any) -> Any:
+    llm, _, _, _ = _wired_llm([_sse(event) for event in events], **kwargs)
+    return llm
+
+
+@pytest.mark.parametrize(
+    "status", ["completed", "incomplete", "requires_action", "requires_continuation"]
+)
+def test_interactions_finished_stream_passes(status: str) -> None:
+    events = [_CREATED, *_TEXT_STEP, _completed(status)]
+    assert _stream(_interactions_model(events)) == "Hello"
+
+
+async def test_interactions_finished_astream_passes() -> None:
+    events = [_CREATED, *_TEXT_STEP, _completed("completed")]
+    assert await _astream(_interactions_model(events)) == "Hello"
+
+
+def test_interactions_stream_cut_before_any_status_raises() -> None:
+    with pytest.raises(IncompleteStreamError):
+        _stream(_interactions_model(_TEXT_STEP))
+
+
+async def test_interactions_astream_cut_before_any_status_raises() -> None:
+    with pytest.raises(IncompleteStreamError):
+        await _astream(_interactions_model(_TEXT_STEP))
+
+
+def test_interactions_stream_cut_while_in_progress_raises() -> None:
+    # The stream dropped mid-interaction; there is nothing stored to poll.
+    with pytest.raises(GoogleInteractionsAPIError):
+        _stream(_interactions_model([_CREATED, *_TEXT_STEP]))
