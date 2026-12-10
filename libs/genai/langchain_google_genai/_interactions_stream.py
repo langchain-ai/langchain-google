@@ -1593,9 +1593,11 @@ class _InteractionsStreamProcessor:
             "id": self._interaction_id,
             "interaction_id": self._interaction_id,
             "stored": bool(self._requested_store and self._interaction_id),
-            "status": status,
             **finish,
         }
+        # A cut-off stream never reported a status, so don't claim one.
+        if not cut_off:
+            end_meta["status"] = status
         if self._previous_interaction_id:
             end_meta["previous_interaction_id"] = self._previous_interaction_id
         if len(self._hop_ids) > 1:

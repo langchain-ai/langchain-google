@@ -1450,6 +1450,7 @@ def test_finish_reason_mapping_and_eof_fallback(
     eof_chunks = list(llm_eof.stream("hi"))
     assert eof_chunks[-1].chunk_position == "last"
     assert "finish_reason" not in eof_chunks[-1].response_metadata
+    assert "status" not in eof_chunks[-1].response_metadata
     assert eof_chunks[-1].usage_metadata is not None
     assert eof_chunks[-1].usage_metadata["input_tokens"] == 4
 
