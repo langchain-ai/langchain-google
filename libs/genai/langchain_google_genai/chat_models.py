@@ -3474,6 +3474,16 @@ def _response_to_result(
             generation_info["model_name"] = response.model_version or ""
             # Set for final chunk
             model_name_for_metadata = response.model_version
+            # With long decode, `usage_metadata` sums every continuation hop, and
+            # each hop re-sends the prompt plus all output so far. The first hop's
+            # prompt count is the real context size, for context-window checks.
+            if (
+                response.usage_metadata is not None
+                and response.usage_metadata.initial_prompt_token_count is not None
+            ):
+                generation_info["initial_prompt_token_count"] = (
+                    response.usage_metadata.initial_prompt_token_count
+                )
         generation_info["safety_ratings"] = (
             [safety_rating.model_dump() for safety_rating in candidate.safety_ratings]
             if candidate.safety_ratings
