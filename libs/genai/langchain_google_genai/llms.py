@@ -168,7 +168,13 @@ class GoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseLLM):
             run_manager=run_manager,
             **kwargs,
         ):
-            chunk = GenerationChunk(text=stream_chunk.message.text)
+            chunk = GenerationChunk(
+                text=stream_chunk.message.text,
+                generation_info={
+                    **stream_chunk.generation_info,
+                    "usage_metadata": stream_chunk.message.usage_metadata,
+                },
+            )
             yield chunk
             if run_manager:
                 run_manager.on_llm_new_token(
