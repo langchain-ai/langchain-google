@@ -1466,7 +1466,7 @@ class _InteractionsStreamProcessor:
         return []
 
     def _complete_from_interaction(
-        self, inter: Any, *, force_terminal: bool = False
+        self, inter: Any, *, force_terminal: bool = False, cut_off: bool = False
     ) -> list[ChatGenerationChunk]:
         status = str(_get_field(inter, "status") or self._status or "completed")
         self._status = status
@@ -1579,19 +1579,25 @@ class _InteractionsStreamProcessor:
                         exc,
                     )
 
-        finish_reason = _status_to_finish_reason(status)
-        finish_reason_fields = _finish_reason_fields(
-            finish_reason,
-            has_tool_calls=bool(self._fc_slots),
-        )
+        # A stream cut off before it reported any status has no finish reason.
+        finish: dict[str, Any] = {}
+        if not cut_off:
+            finish_reason = _status_to_finish_reason(status)
+            finish = {
+                "finish_reason": finish_reason,
+                **_finish_reason_fields(
+                    finish_reason, has_tool_calls=bool(self._fc_slots)
+                ),
+            }
         end_meta: dict[str, Any] = {
             "id": self._interaction_id,
             "interaction_id": self._interaction_id,
             "stored": bool(self._requested_store and self._interaction_id),
-            "status": status,
-            "finish_reason": finish_reason,
-            **finish_reason_fields,
+            **finish,
         }
+        # A cut-off stream never reported a status, so don't claim one.
+        if not cut_off:
+            end_meta["status"] = status
         if self._previous_interaction_id:
             end_meta["previous_interaction_id"] = self._previous_interaction_id
         if len(self._hop_ids) > 1:
@@ -1617,10 +1623,7 @@ class _InteractionsStreamProcessor:
         if env_id is not None:
             end_meta["environment_id"] = env_id
 
-        gen_info: dict[str, Any] = {
-            "finish_reason": finish_reason,
-            **finish_reason_fields,
-        }
+        gen_info: dict[str, Any] = dict(finish)
         if (
             self._saw_grounding_step
             or self._grounding_chunks
@@ -1687,6 +1690,7 @@ class _InteractionsStreamProcessor:
         return self._complete_from_interaction(
             {"id": self._interaction_id, "status": self._status or "completed"},
             force_terminal=True,
+            cut_off=self._status is None,
         )
 
     def reconcile_polled_interaction(
