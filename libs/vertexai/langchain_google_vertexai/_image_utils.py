@@ -8,10 +8,14 @@ from enum import Enum
 from functools import cached_property
 from urllib.parse import urlparse
 
-import requests
+import httpx
 from google.cloud import storage
 from google.cloud.aiplatform_v1beta1.types.content import Part as GapicPart
+from langchain_core._security._transport import ssrf_safe_client
 from vertexai.generative_models import Image, Part
+
+DEFAULT_REQUEST_TIMEOUT = 30.0
+DEFAULT_MAX_MEDIA_BYTES = 50 * 1024 * 1024
 
 # TODO: migrate to google-genai since vertexai.generative_models is deprecated
 
@@ -39,13 +43,27 @@ class ImageBytesLoader:
     def __init__(
         self,
         project: str | None = None,
+        *,
+        http_client: httpx.Client | None = None,
+        timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        max_bytes: int | None = DEFAULT_MAX_MEDIA_BYTES,
     ) -> None:
         """Constructor.
 
         Args:
             project: Google Cloud project id.
+            http_client: Optional custom `httpx.Client` for remote URL fetches.
+                When omitted, an SSRF-safe client from `langchain_core` is
+                created per request.
+            timeout: Request timeout in seconds when creating the default
+                SSRF-safe client.
+            max_bytes: Maximum response size in bytes. Set to `None` to
+                disable the size limit.
         """
         self._project = project
+        self._http_client = http_client
+        self._timeout = timeout
+        self._max_bytes = max_bytes
 
     @cached_property
     def _storage_client(self):
@@ -183,17 +201,48 @@ class ImageBytesLoader:
             url: Valid URL.
 
         Raises:
-            HTTP Error if there is one.
+            SSRFBlockedError: If the URL or any redirect target resolves to a
+                blocked network address.
+            httpx.HTTPStatusError: If the request returns an error status.
+            ValueError: If the response exceeds `max_bytes`.
 
         Returns:
             Image bytes
         """
-        response = requests.get(url)
+        if self._http_client is not None:
+            return self._fetch_bytes(self._http_client, url)
 
-        if not response.ok:
+        with ssrf_safe_client(timeout=self._timeout) as client:
+            return self._fetch_bytes(client, url)
+
+    def _fetch_bytes(self, client: httpx.Client, url: str) -> bytes:
+        """Stream response bytes from `url` while enforcing `max_bytes`."""
+        with client.stream("GET", url) as response:
             response.raise_for_status()
+            if self._max_bytes is not None:
+                content_length = response.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        declared_size = int(content_length)
+                    except ValueError:
+                        declared_size = None
+                    if declared_size is not None and declared_size > self._max_bytes:
+                        msg = (
+                            f"Remote media response size ({declared_size} bytes) "
+                            f"exceeds maximum allowed size of {self._max_bytes} bytes."
+                        )
+                        raise ValueError(msg)
 
-        return response.content
+            chunks = bytearray()
+            for chunk in response.iter_bytes():
+                chunks.extend(chunk)
+                if self._max_bytes is not None and len(chunks) > self._max_bytes:
+                    msg = (
+                        f"Remote media response exceeds maximum allowed size of "
+                        f"{self._max_bytes} bytes."
+                    )
+                    raise ValueError(msg)
+            return bytes(chunks)
 
     def _blob_from_gcs(self, gcs_uri: str) -> storage.Blob:
         """Gets image `Blob` from a Google Cloud Storage URI.
