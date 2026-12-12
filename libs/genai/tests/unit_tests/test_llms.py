@@ -87,6 +87,36 @@ def test_generation_config_fields_are_passed_to_internal_chat_model() -> None:
     assert config.candidate_count == 2
 
 
+def test_request_options_are_passed_to_internal_chat_model() -> None:
+    """Test thinking and request option fields reach the internal chat model."""
+    llm = GoogleGenerativeAI(
+        model="gemini-2.5-pro",
+        google_api_key="foo",
+        thinking_budget=1024,
+        include_thoughts=True,
+        labels={"team": "a"},
+        media_resolution="MEDIA_RESOLUTION_LOW",
+        response_modalities=["TEXT"],
+        image_config={"aspect_ratio": "16:9"},
+        client_args={"verify": False},
+        api_version="v1beta",
+    )
+
+    assert llm.client.thinking_budget == 1024
+    assert llm.client.include_thoughts is True
+    assert llm.client.labels == {"team": "a"}
+    assert llm.client.media_resolution == llm.media_resolution
+    assert llm.client.media_resolution is not None
+    assert llm.client.response_modalities == llm.response_modalities
+    assert llm.client.response_modalities is not None
+    assert llm.client.image_config == {"aspect_ratio": "16:9"}
+    assert llm.client.client_args == {"verify": False}
+    assert llm.client.api_version == "v1beta"
+
+    request = llm.client._prepare_request([HumanMessage(content="hi")])
+    assert request["config"].labels == {"team": "a"}
+
+
 def test_fixed_sampling_model_omits_sampling_parameters() -> None:
     llm = GoogleGenerativeAI(
         model="gemini-3.6-flash",
