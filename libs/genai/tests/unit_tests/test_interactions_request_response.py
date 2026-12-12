@@ -267,6 +267,34 @@ def test_stateful_slicing_resends_scoped_config_and_backfills_tool_name() -> Non
     ]
 
 
+def test_stateful_slicing_does_not_reuse_completed_calls_without_ids() -> None:
+    """A completed call in the stored history must not receive the next result."""
+    prep = _prepare_interactions_request(
+        _llm(),
+        [
+            HumanMessage("Weather in Tokyo?"),
+            AIMessage(
+                "",
+                tool_calls=[{"id": None, "name": "weather", "args": {"city": "Tokyo"}}],
+            ),
+            ToolMessage("18 C", name="weather", tool_call_id=""),
+            AIMessage("18 C", response_metadata={"interaction_id": "int_1"}),
+            HumanMessage("And in Paris?"),
+            AIMessage(
+                "",
+                tool_calls=[{"id": None, "name": "weather", "args": {"city": "Paris"}}],
+            ),
+            ToolMessage("5 C", name="weather", tool_call_id=""),
+        ],
+        previous_interaction_id="int_1",
+    )
+    wire = _serialize_sdk_body(prep.create_kwargs)
+    assert wire["previous_interaction_id"] == "int_1"
+    call = next(step for step in wire["input"] if step["type"] == "function_call")
+    result = next(step for step in wire["input"] if step["type"] == "function_result")
+    assert result["call_id"] == call["id"]
+
+
 # ---------------------------------------------------------------------------
 # 2. Message -> step conversion, thought signatures, ToolMessage media
 # ---------------------------------------------------------------------------
