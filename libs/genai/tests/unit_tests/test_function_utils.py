@@ -1,5 +1,7 @@
 import datetime
+import logging
 from collections.abc import Callable, Generator
+from enum import Enum
 from typing import Annotated, Any, Literal
 from unittest.mock import MagicMock, patch
 
@@ -1788,3 +1790,47 @@ def test_tool_with_union_int_float() -> None:
         assert b_property.get("type") is None, (
             "When 'any_of' is present, 'type' field must NOT be set."
         )
+
+
+def test_convert_pydantic_nested_model_does_not_warn_on_defs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Pydantic v2 puts nested models and enums under `$defs`.
+
+    The `$ref`s are inlined before conversion, so the leftover `$defs` block
+    should be dropped silently instead of logging an "unsupported key" warning.
+    """
+
+    class Color(Enum):
+        RED = "red"
+        BLUE = "blue"
+
+    class Inner(BaseModel):
+        value: int
+
+    class Outer(BaseModel):
+        """Outer model."""
+
+        inner: Inner
+        color: Color
+        items: list[Inner]
+
+    assert "$defs" in Outer.model_json_schema()
+
+    with caplog.at_level(
+        logging.WARNING, logger="langchain_google_genai._function_utils"
+    ):
+        function_declaration = _convert_pydantic_to_genai_function(Outer)
+
+    assert not [r for r in caplog.records if "$defs" in r.getMessage()]
+    parameters = function_declaration.parameters
+    assert parameters is not None
+    assert parameters.properties is not None
+    inner = parameters.properties["inner"]
+    assert inner.properties is not None
+    assert inner.properties["value"].type == Type.INTEGER
+    items = parameters.properties["items"].items
+    assert items is not None
+    assert items.properties is not None
+    assert items.properties["value"].type == Type.INTEGER
+    assert parameters.properties["color"].enum == ["red", "blue"]
