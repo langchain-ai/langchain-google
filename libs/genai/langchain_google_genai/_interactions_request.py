@@ -2549,7 +2549,8 @@ def _messages_to_interaction_steps(
                     tc_nm = tc.get("name") or ""
                     if tc_id and tc_nm:
                         known_call_names[str(tc_id)] = str(tc_nm)
-                    elif not tc_id and tc_nm:
+                    elif not tc_id and tc_nm and p_idx == len(prior_messages) - 1:
+                        # Only calls at the slice boundary can still need a result.
                         det = f"call_prior_{p_idx}_{tc_i}_{tc_nm}"
                         known_call_names[det] = str(tc_nm)
                         pending_unided_calls.append((str(tc_nm), det))
