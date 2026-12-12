@@ -123,6 +123,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.runnables import (
     Runnable,
     RunnableConfig,
+    RunnableGenerator,
     RunnableLambda,
     RunnablePassthrough,
 )
@@ -3586,6 +3587,47 @@ def _response_to_result(
     return ChatResult(generations=generations, llm_output=llm_output)
 
 
+def _raise_if_output_truncated(message: BaseMessage) -> None:
+    """Raise if Gemini stopped the response at the output token limit.
+
+    The JSON output parsers repair incomplete JSON, so a response cut off by
+    `max_output_tokens` would otherwise parse into a shortened object.
+    """
+    metadata = message.response_metadata
+    if (
+        metadata.get("finish_reason") == "MAX_TOKENS"
+        or metadata.get("normalized_finish_reason") == "length"
+    ):
+        msg = (
+            "Structured output is incomplete: the response reached the output "
+            "token limit (finish_reason=MAX_TOKENS). Increase `max_output_tokens` "
+            "(thinking tokens count toward it) or request less output."
+        )
+        raise OutputParserException(msg, llm_output=message.text)
+
+
+def _reject_truncated_output(
+    messages: Iterator[BaseMessage],
+) -> Iterator[BaseMessage]:
+    """Pass messages through to the parser, raising on a truncated response.
+
+    A generator keeps streaming intact: the finish reason arrives on the last
+    chunk, so earlier partial objects still reach the parser.
+    """
+    for message in messages:
+        _raise_if_output_truncated(message)
+        yield message
+
+
+async def _areject_truncated_output(
+    messages: AsyncIterator[BaseMessage],
+) -> AsyncIterator[BaseMessage]:
+    """Async version of `_reject_truncated_output`."""
+    async for message in messages:
+        _raise_if_output_truncated(message)
+        yield message
+
+
 class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     r"""Google GenAI chat model integration.
 
@@ -6593,6 +6635,13 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             else:
                 msg = f"Unsupported schema type {type(schema)}"
                 raise ValueError(msg)
+
+            # The parsers repair incomplete JSON, so reject responses cut off by
+            # the output token limit before they reach the parser.
+            parser = (
+                RunnableGenerator(_reject_truncated_output, _areject_truncated_output)
+                | parser
+            )
 
             # Note: The Google GenAI SDK automatically handles schema transformation
             # (inlining $defs, resolving $ref) via its process_schema() function.
