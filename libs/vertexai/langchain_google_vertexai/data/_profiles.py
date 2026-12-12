@@ -1700,7 +1700,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "xai/grok-4.7": {
         "name": "Grok 4.7",
-        "status": "beta",
         "release_date": "2026-09-21",
         "last_updated": "2026-09-21",
         "open_weights": False,
@@ -1730,8 +1729,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
     "zai-org/glm-5.2-maas": {
         "name": "GLM-5.2",
         "status": "beta",
-        "release_date": "2026-06-13",
-        "last_updated": "2026-06-13",
+        "release_date": "2026-06-16",
+        "last_updated": "2026-06-16",
         "open_weights": True,
         "max_input_tokens": 1000000,
         "max_output_tokens": 64000,
