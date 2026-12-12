@@ -103,6 +103,14 @@ class GoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseLLM):
             additional_headers=self.additional_headers,
             safety_settings=self.safety_settings,
             seed=self.seed,
+            thinking_budget=self.thinking_budget,
+            include_thoughts=self.include_thoughts,
+            labels=self.labels,
+            response_modalities=self.response_modalities,
+            media_resolution=self.media_resolution,
+            image_config=self.image_config,
+            client_args=self.client_args,
+            api_version=self.api_version,
         )
 
         return self
