@@ -1,5 +1,5 @@
 import datetime
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import Annotated, Any, Literal
 from unittest.mock import MagicMock, patch
 
@@ -30,7 +30,7 @@ from google.genai.types import (
     Type,
 )
 from langchain_core.documents import Document
-from langchain_core.tools import BaseTool, InjectedToolArg, tool
+from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool, tool
 from langchain_core.utils.function_calling import (
     convert_to_openai_function,
     convert_to_openai_tool,
@@ -788,6 +788,77 @@ def test_format_dict_to_genai_function_property_only_parameters() -> None:
     assert function_declaration.parameters.required == ["x"]
     assert function_declaration.parameters.properties is not None
     assert function_declaration.parameters.properties["x"].type == Type.STRING
+
+
+_ALTERNATIVE_REQUIRED_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "conditions": {"type": "array", "items": {"type": "string"}},
+        "object_type": {"type": "string"},
+        "context": {"type": "string"},
+        "dataset": {"type": "string"},
+    },
+    "required": ["conditions"],
+    "anyOf": [{"required": ["object_type"]}, {"required": ["context", "dataset"]}],
+}
+
+
+def _alternative_required_base_tool() -> BaseTool:
+    return StructuredTool(
+        name="build_filter",
+        description="Build a filter.",
+        args_schema=_ALTERNATIVE_REQUIRED_SCHEMA,
+        func=lambda **_: "",
+    )
+
+
+def _alternative_required_dict_tool() -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": "build_filter",
+            "description": "Build a filter.",
+            "parameters": _ALTERNATIVE_REQUIRED_SCHEMA,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "make_tool", [_alternative_required_base_tool, _alternative_required_dict_tool]
+)
+def test_object_with_alternative_required_anyof_keeps_object_type(
+    make_tool: Callable[[], _FunctionDeclarationLike],
+) -> None:
+    """Gemini rejects `properties` on a schema without `type: OBJECT`."""
+    tools = convert_to_genai_function_declarations([make_tool()])
+    assert tools[0].function_declarations is not None
+    parameters = tools[0].function_declarations[0].parameters
+    assert parameters is not None
+    assert parameters.type == Type.OBJECT
+    assert parameters.any_of is None
+    assert parameters.required == ["conditions"]
+    assert parameters.properties is not None
+    assert set(parameters.properties) == {
+        "conditions",
+        "object_type",
+        "context",
+        "dataset",
+    }
+
+
+def test_any_of_with_typed_branch_is_kept() -> None:
+    schema = {
+        "properties": {"x": {"type": "string"}},
+        "anyOf": [{"required": ["x"]}, {"type": "object"}],
+    }
+    tools = convert_to_genai_function_declarations(
+        [{"name": "t", "description": "d", "parameters": schema}]
+    )
+    assert tools[0].function_declarations is not None
+    parameters = tools[0].function_declarations[0].parameters
+    assert parameters is not None
+    assert parameters.any_of is not None
+    assert len(parameters.any_of) == 2
 
 
 @pytest.mark.parametrize("choice", [True, "foo", ["foo"], "any"])

@@ -40,6 +40,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-fable-5-2@default": {
         "name": "Claude Fable 5.2",
@@ -65,6 +80,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-fable-5@default": {
         "name": "Claude Fable 5",
@@ -90,6 +120,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-haiku-4-5@20251001": {
         "name": "Claude Haiku 4.5",
@@ -115,6 +160,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 4096,
+            },
+        },
     },
     "claude-haiku-5-5@default": {
         "name": "Claude Haiku 5.5",
@@ -140,6 +200,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-opus-4-1@20250805": {
         "name": "Claude Opus 4.1",
@@ -166,6 +241,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 1024,
+            },
+        },
     },
     "claude-opus-4-5@20251101": {
         "name": "Claude Opus 4.5",
@@ -192,6 +282,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 4096,
+            },
+        },
     },
     "claude-opus-4-6@default": {
         "name": "Claude Opus 4.6",
@@ -217,6 +322,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 4096,
+            },
+        },
     },
     "claude-opus-4-7@default": {
         "name": "Claude Opus 4.7",
@@ -242,6 +362,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 2048,
+            },
+        },
     },
     "claude-opus-4-8@default": {
         "name": "Claude Opus 4.8",
@@ -267,6 +402,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 1024,
+            },
+        },
     },
     "claude-opus-4@20250514": {
         "name": "Claude Opus 4",
@@ -293,6 +443,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 1024,
+            },
+        },
     },
     "claude-opus-5-5@default": {
         "name": "Claude Opus 5.5",
@@ -318,6 +483,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-opus-5@default": {
         "name": "Claude Opus 5",
@@ -343,32 +523,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-    },
-    "claude-sonnet-4-5@20250929": {
-        "name": "Claude Sonnet 4.5",
-        "status": "deprecated",
-        "release_date": "2025-09-29",
-        "last_updated": "2025-09-29",
-        "open_weights": False,
-        "max_input_tokens": 200000,
-        "max_output_tokens": 64000,
-        "text_inputs": True,
-        "image_inputs": True,
-        "audio_inputs": False,
-        "pdf_inputs": True,
-        "video_inputs": False,
-        "text_outputs": True,
-        "image_outputs": False,
-        "audio_outputs": False,
-        "video_outputs": False,
-        "reasoning_output": True,
-        "tool_calling": True,
-        "structured_output": True,
-        "attachment": True,
-        "temperature": True,
-        "image_url_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-sonnet-4-6@default": {
         "name": "Claude Sonnet 4.6",
@@ -394,6 +563,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 1024,
+            },
+        },
     },
     "claude-sonnet-4@20250514": {
         "name": "Claude Sonnet 4",
@@ -420,6 +604,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 1024,
+            },
+        },
     },
     "claude-sonnet-5-5@default": {
         "name": "Claude Sonnet 5.5",
@@ -445,6 +644,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 512,
+            },
+        },
     },
     "claude-sonnet-5@default": {
         "name": "Claude Sonnet 5",
@@ -470,6 +684,21 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "explicit": {
+                "ttl": [
+                    "5m",
+                    "1h",
+                ],
+                "max_breakpoints": 4,
+                "targets": [
+                    "tools",
+                    "system",
+                    "messages",
+                ],
+                "min_tokens": 1024,
+            },
+        },
     },
     "codestral-2": {
         "name": "Codestral 2",
@@ -521,6 +750,42 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
+    },
+    "deepseek-ai/deepseek-v4.1-flash-maas": {
+        "name": "DeepSeek V4.1 Flash",
+        "status": "beta",
+        "release_date": "2026-09-10",
+        "last_updated": "2026-09-10",
+        "open_weights": True,
+        "max_input_tokens": 1000000,
+        "max_output_tokens": 384000,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": False,
+        "video_inputs": False,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "attachment": True,
+        "temperature": True,
+        "image_url_inputs": True,
+        "pdf_inputs": True,
+        "image_tool_message": True,
+        "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-2.5-flash-image": {
         "name": "Nano Banana",
@@ -547,6 +812,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_tool_message": True,
         "tool_choice": True,
         "structured_output": True,
+        "cache": False,
     },
     "gemini-2.5-flash-tts": {
         "name": "Gemini 2.5 Flash TTS",
@@ -572,6 +838,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_tool_message": True,
         "tool_choice": True,
         "structured_output": True,
+        "cache": False,
     },
     "gemini-2.5-pro-tts": {
         "name": "Gemini 2.5 Pro TTS",
@@ -597,6 +864,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_tool_message": True,
         "tool_choice": True,
         "structured_output": True,
+        "cache": False,
     },
     "gemini-3-flash-preview": {
         "name": "Gemini 3 Flash Preview",
@@ -623,6 +891,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 6144,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3-pro-image": {
         "name": "Nano Banana Pro",
@@ -648,6 +924,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_tool_message": True,
         "tool_choice": True,
         "structured_output": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.1-flash-image": {
         "name": "Nano Banana 2",
@@ -673,6 +954,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_tool_message": True,
         "tool_choice": True,
         "structured_output": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.1-flash-lite": {
         "name": "Gemini 3.1 Flash Lite",
@@ -698,6 +984,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.1-flash-lite-image": {
         "name": "Nano Banana 2 Lite",
@@ -723,6 +1017,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.1-pro-preview": {
         "name": "Gemini 3.1 Pro Preview",
@@ -749,6 +1048,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 6144,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.1-pro-preview-customtools": {
         "name": "Gemini 3.1 Pro Preview Custom Tools",
@@ -775,6 +1082,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 6144,
+            },
+        },
     },
     "gemini-3.5-flash": {
         "name": "Gemini 3.5 Flash",
@@ -800,6 +1112,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.5-flash-lite": {
         "name": "Gemini 3.5 Flash Lite",
@@ -825,6 +1145,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.6-flash": {
         "name": "Gemini 3.6 Flash",
@@ -851,6 +1179,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.7-flash": {
         "name": "Gemini 3.7 Flash",
@@ -877,6 +1213,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 6144,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-3.8-flash": {
         "name": "Gemini 3.8 Flash",
@@ -902,6 +1246,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 6144,
+            },
+            "explicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-argon": {
         "name": "Gemini 4 Argon",
@@ -927,6 +1279,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-carbon": {
         "name": "Gemini 4 Carbon",
@@ -952,6 +1309,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-hydrogen": {
         "name": "Gemini 4 Hydrogen",
@@ -977,6 +1339,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-neon": {
         "name": "Gemini 4 Neon",
@@ -1002,6 +1369,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-embedding-001": {
         "name": "Gemini Embedding 001",
@@ -1052,6 +1424,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "google/gemma-4-26b-a4b-it-maas": {
         "name": "Gemma 4 26B A4B IT",
@@ -1078,6 +1453,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "meta/llama-4-maverick-17b-128e-instruct-maas": {
         "name": "Llama 4 Maverick 17B 128E Instruct",
@@ -1203,6 +1583,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "xai/grok-4.20-non-reasoning": {
         "name": "Grok 4.20 (Non-Reasoning)",
@@ -1228,6 +1609,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "xai/grok-4.20-reasoning": {
         "name": "Grok 4.20 (Reasoning)",
@@ -1253,6 +1637,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "xai/grok-4.3": {
         "name": "Grok 4.3",
@@ -1279,6 +1666,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "xai/grok-4.6": {
         "name": "Grok 4.6",
@@ -1304,6 +1694,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "xai/grok-4.7": {
         "name": "Grok 4.7",
@@ -1330,6 +1723,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "zai-org/glm-5.2-maas": {
         "name": "GLM-5.2",
@@ -1356,5 +1752,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
 }
