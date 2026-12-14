@@ -128,7 +128,11 @@ from langchain_core.runnables import (
 )
 from langchain_core.tools import BaseTool
 from langchain_core.utils import get_pydantic_field_names
-from langchain_core.utils._gateway import _resolve_gateway_base_url
+from langchain_core.utils._gateway import (
+    _gateway_headers,
+    _resolve_gateway_base_url,
+    _with_gateway_headers,
+)
 from langchain_core.utils.function_calling import (
     convert_to_json_schema,
     convert_to_openai_tool,
@@ -1650,6 +1654,14 @@ def _v1beta_dict_to_part(part: Mapping[str, Any]) -> Part | None:
     if not set(part).intersection(Part.model_fields):
         return None
     return Part.model_validate(part)
+
+
+def _drop_gateway_headers(
+    headers: Mapping[str, str], gateway_headers: Mapping[str, str] | None
+) -> dict[str, str]:
+    """Drop per-request headers that would override `langsmith_gateway` headers."""
+    protected = {name.lower() for name in gateway_headers or {}}
+    return {k: v for k, v in headers.items() if k.lower() not in protected}
 
 
 def _merge_http_options(base: HttpOptions | None, override: HttpOptions) -> HttpOptions:
@@ -4572,6 +4584,8 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
     _client_cleanup: _ClientCleanup = PrivateAttr()
     _base_url_from_gateway: bool = PrivateAttr(default=False)
     """Whether the base URL was set by the LangSmith gateway at construction."""
+    _langsmith_gateway_headers: dict[str, str] | None = PrivateAttr(default=None)
+    """Headers from `langsmith_gateway`, sent by the client but never serialized."""
     _env_use_interactions_api: bool | None = PrivateAttr(default=None)
 
     stop: list[str] | None = Field(default=None, alias="stop_sequences")
@@ -4979,7 +4993,17 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         self.default_metadata = tuple(additional_headers.items())
 
         _, user_agent = get_user_agent("ChatGoogleGenerativeAI")
-        headers = {"user-agent": user_agent, **additional_headers}
+        # The gateway only proxies the Gemini Developer API, so its headers are
+        # never sent to Vertex AI.
+        if self._langsmith_gateway_headers is None and not self._use_vertexai:  # type: ignore[attr-defined]
+            self._langsmith_gateway_headers = _gateway_headers()
+        headers = dict(
+            _with_gateway_headers(
+                {"user-agent": user_agent, **additional_headers},
+                self._langsmith_gateway_headers or {},
+            )
+            or {}
+        )
 
         google_api_key = None
         if not self.credentials:
@@ -5913,6 +5937,15 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         per_request_http_options = kwargs.pop("http_options", None)
         if isinstance(per_request_http_options, dict):
             per_request_http_options = HttpOptions(**per_request_http_options)
+        if per_request_http_options is not None and per_request_http_options.headers:
+            per_request_http_options = per_request_http_options.model_copy(
+                update={
+                    "headers": _drop_gateway_headers(
+                        per_request_http_options.headers,
+                        self._langsmith_gateway_headers,
+                    )
+                }
+            )
 
         retry_options = None
         if max_retries is not None:
