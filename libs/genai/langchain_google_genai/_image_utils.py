@@ -8,8 +8,8 @@ from enum import Enum
 from urllib.parse import urlparse
 
 import filetype  # type: ignore[import-untyped]
-import requests
 from google.genai.types import Blob, FileData, Part
+from langchain_core._security._transport import ssrf_safe_client
 
 # Note: noticed the previous generativelanguage_v1beta Part has a `part_metadata` field
 # that is not present in the genai.types.Part.
@@ -208,17 +208,16 @@ class ImageBytesLoader:
             url: Valid HTTP or HTTPS URL pointing to media content.
 
         Raises:
-            HTTPError: If the request fails.
+            httpx.HTTPError: If the request fails.
+            SSRFBlockedError: If the destination is blocked by the SSRF policy.
 
         Returns:
             Media bytes (images, PDFs, audio, video, etc.).
         """
-        response = requests.get(url)
-
-        if not response.ok:
+        with ssrf_safe_client(follow_redirects=True, timeout=5.0) as client:
+            response = client.get(url)
             response.raise_for_status()
-
-        return response.content
+            return response.content
 
     def _is_url(self, url_string: str) -> bool:
         """Checks if a url is valid.

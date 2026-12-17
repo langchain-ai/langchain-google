@@ -1,8 +1,37 @@
 """Tests for the _image_utils module."""
 
+from unittest.mock import patch
+
 import pytest
+from langchain_core._security._exceptions import SSRFBlockedError
 
 from langchain_google_genai._image_utils import ImageBytesLoader, Route
+
+
+def test_load_bytes_returns_remote_media() -> None:
+    with patch("langchain_google_genai._image_utils.ssrf_safe_client") as factory:
+        client = factory.return_value.__enter__.return_value
+        client.get.return_value.content = b"image bytes"
+        assert ImageBytesLoader().load_bytes("https://example.com/image.png") == (
+            b"image bytes"
+        )
+
+    factory.assert_called_once_with(follow_redirects=True, timeout=5.0)
+    client.get.assert_called_once_with("https://example.com/image.png")
+    client.get.return_value.raise_for_status.assert_called_once()
+
+
+def test_load_bytes_enforces_destination_policy() -> None:
+    with (
+        patch(
+            "langchain_core._security._transport.validate_url_sync",
+            side_effect=SSRFBlockedError("destination rejected by test policy"),
+        ) as validate,
+        pytest.raises(SSRFBlockedError, match="destination rejected by test policy"),
+    ):
+        ImageBytesLoader().load_bytes("https://example.com/image.png")
+
+    validate.assert_called_once()
 
 
 class TestImageBytesLoader:
