@@ -8,9 +8,9 @@ from enum import Enum
 from functools import cached_property
 from urllib.parse import urlparse
 
-import requests
 from google.cloud import storage
 from google.cloud.aiplatform_v1beta1.types.content import Part as GapicPart
+from langchain_core._security._transport import ssrf_safe_client
 from vertexai.generative_models import Image, Part
 
 # TODO: migrate to google-genai since vertexai.generative_models is deprecated
@@ -183,17 +183,16 @@ class ImageBytesLoader:
             url: Valid URL.
 
         Raises:
-            HTTP Error if there is one.
+            httpx.HTTPError: If the request fails.
+            SSRFBlockedError: If the destination is blocked by the SSRF policy.
 
         Returns:
             Image bytes
         """
-        response = requests.get(url)
-
-        if not response.ok:
+        with ssrf_safe_client(follow_redirects=True, timeout=5.0) as client:
+            response = client.get(url)
             response.raise_for_status()
-
-        return response.content
+            return response.content
 
     def _blob_from_gcs(self, gcs_uri: str) -> storage.Blob:
         """Gets image `Blob` from a Google Cloud Storage URI.

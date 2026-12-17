@@ -1,6 +1,8 @@
 from tempfile import NamedTemporaryFile
+from unittest.mock import patch
 
 import pytest
+from langchain_core._security._exceptions import SSRFBlockedError
 
 from langchain_google_vertexai._image_utils import (
     ImageBytesLoader,
@@ -59,6 +61,32 @@ def test_create_content_parts() -> None:
     text_content_part = create_image_content_part(message_str)
     result = get_image_str_from_content_part(text_content_part)
     assert message_str == result
+
+
+def test_load_bytes_returns_remote_media() -> None:
+    with patch("langchain_google_vertexai._image_utils.ssrf_safe_client") as factory:
+        client = factory.return_value.__enter__.return_value
+        client.get.return_value.content = b"image bytes"
+        assert ImageBytesLoader().load_bytes("https://example.com/image.png") == (
+            b"image bytes"
+        )
+
+    factory.assert_called_once_with(follow_redirects=True, timeout=5.0)
+    client.get.assert_called_once_with("https://example.com/image.png")
+    client.get.return_value.raise_for_status.assert_called_once()
+
+
+def test_load_bytes_enforces_destination_policy() -> None:
+    with (
+        patch(
+            "langchain_core._security._transport.validate_url_sync",
+            side_effect=SSRFBlockedError("destination rejected by test policy"),
+        ) as validate,
+        pytest.raises(SSRFBlockedError, match="destination rejected by test policy"),
+    ):
+        ImageBytesLoader().load_bytes("https://example.com/image.png")
+
+    validate.assert_called_once()
 
 
 def test_image_bytes_loader() -> None:
