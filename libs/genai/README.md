@@ -19,12 +19,6 @@ pip install langchain-google-genai
 
 For full documentation, see the [API reference](https://reference.langchain.com/python/integrations/langchain_google_genai/). For conceptual guides, tutorials, and examples on using these classes, see the [LangChain Docs](https://docs.langchain.com/oss/python/integrations/providers/google#google-generative-ai).
 
-### Proxy settings for media downloads
-
-When this package downloads media from an HTTP(S) URL, it connects directly and does not use the `HTTP_PROXY` or `HTTPS_PROXY` environment variables. If your environment requires a proxy for outbound requests, supply the media as base64-encoded data instead. This limitation applies only to media downloads by this package, not to requests to the Gemini API.
-
-Remote media downloads are limited to 50 MiB and require an HTTP response without content encoding.
-
 ## 📕 Releases & Versioning
 
 See our [Releases](https://docs.langchain.com/oss/python/release-policy) and [Versioning](https://docs.langchain.com/oss/python/versioning) policies.
