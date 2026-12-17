@@ -19,10 +19,6 @@ pip install langchain-google-vertexai
 
 For full documentation, see the [API reference](https://reference.langchain.com/python/integrations/langchain_google_vertexai/). For conceptual guides, tutorials, and examples on using these classes, see the [LangChain Docs](https://docs.langchain.com/oss/python/integrations/providers/google#google-cloud).
 
-### Proxy settings for image downloads
-
-When this package downloads an image from an HTTP(S) URL, it connects directly and does not use the `HTTP_PROXY` or `HTTPS_PROXY` environment variables. If your environment requires a proxy for outbound requests, supply the image as base64-encoded data instead. This limitation applies only to image downloads by this package, not to requests to the Vertex AI API.
-
 ## 📕 Releases & Versioning
 
 See our [Releases](https://docs.langchain.com/oss/python/release-policy) and [Versioning](https://docs.langchain.com/oss/python/versioning) policies.
