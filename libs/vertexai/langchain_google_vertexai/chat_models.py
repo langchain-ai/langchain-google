@@ -1066,7 +1066,8 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
     Client settings apply to Vertex AI API requests, not to image URLs downloaded
     from message content. Those downloads connect directly and do not use `HTTP_PROXY`
     or `HTTPS_PROXY`. If you need a proxy, fetch the image separately and pass it as a
-    base64 data URL (see the image input example below).
+    base64 data URL (see the image input example below). Remote image downloads are
+    limited to 50 MiB and require an unencoded HTTP response.
 
     Instantiate:
         ```python

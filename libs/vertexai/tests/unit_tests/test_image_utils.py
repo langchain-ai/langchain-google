@@ -1,5 +1,5 @@
 from tempfile import NamedTemporaryFile
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from langchain_core._security._exceptions import SSRFBlockedError
@@ -63,17 +63,45 @@ def test_create_content_parts() -> None:
     assert message_str == result
 
 
-def test_load_bytes_returns_remote_media() -> None:
+def test_load_bytes_returns_remote_image() -> None:
     with patch("langchain_google_vertexai._image_utils.ssrf_safe_client") as factory:
         client = factory.return_value.__enter__.return_value
-        client.get.return_value.content = b"image bytes"
+        redirect = Mock()
+        response = Mock()
+        client.send.side_effect = [redirect, response]
+        response.next_request = None
+        response.headers = {}
+        response.iter_raw.return_value = [b"image ", b"bytes"]
         assert ImageBytesLoader().load_bytes("https://example.com/image.png") == (
             b"image bytes"
         )
 
-    factory.assert_called_once_with(follow_redirects=True, timeout=5.0)
-    client.get.assert_called_once_with("https://example.com/image.png")
-    client.get.return_value.raise_for_status.assert_called_once()
+    factory.assert_called_once_with(follow_redirects=False, timeout=5.0)
+    assert client.send.call_args_list == [
+        call(client.build_request.return_value, stream=True),
+        call(redirect.next_request, stream=True),
+    ]
+    redirect.iter_raw.assert_not_called()
+    redirect.close.assert_called_once()
+    response.raise_for_status.assert_called_once()
+    response.close.assert_called_once()
+
+
+def test_load_bytes_stops_at_image_limit() -> None:
+    with (
+        patch("langchain_google_vertexai._image_utils._MAX_REMOTE_IMAGE_BYTES", 4),
+        patch("langchain_google_vertexai._image_utils.ssrf_safe_client") as factory,
+        pytest.raises(ValueError, match="4-byte limit"),
+    ):
+        response = factory.return_value.__enter__.return_value.send.return_value
+        response.next_request = None
+        response.headers = {}
+        chunks = iter([b"ab", b"cde", b"unread"])
+        response.iter_raw.return_value = chunks
+        ImageBytesLoader().load_bytes("https://example.com/image.png")
+
+    assert next(chunks) == b"unread"
+    response.close.assert_called_once()
 
 
 def test_load_bytes_enforces_destination_policy() -> None:
