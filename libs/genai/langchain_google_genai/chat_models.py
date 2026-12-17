@@ -3676,6 +3676,12 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         )
         ```
 
+        These settings apply to API requests, not to media URLs downloaded from
+        message content. Those downloads connect directly and do not use `HTTP_PROXY`,
+        `HTTPS_PROXY`, or the proxy in `client_args`. If you need a proxy, fetch the
+        media separately and pass it as base64 data (see the image input example below).
+        Remote downloads are limited to 50 MiB and require an unencoded HTTP response.
+
     ???+ example "Instantiation"
 
         ```python
