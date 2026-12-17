@@ -1063,11 +1063,11 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
 
     See full list of supported init args and their descriptions in the params section.
 
-    Client settings apply to Vertex AI API requests, not to image URLs downloaded
-    from message content. Those downloads connect directly and do not use `HTTP_PROXY`
-    or `HTTPS_PROXY`. If you need a proxy, fetch the image separately and pass it as a
-    base64 data URL (see the image input example below). Remote image downloads are
-    limited to 50 MiB and require an unencoded HTTP response.
+    `ChatVertexAI` passes HTTP(S) image URLs to the Vertex AI API rather than
+    downloading them itself. When this package downloads images locally (for example,
+    in `ChatAnthropicVertex`), it does not use `HTTP_PROXY` or `HTTPS_PROXY`. Those
+    downloads are limited to 50 MiB and require an unencoded HTTP response. If you need
+    a proxy, fetch the image separately and pass it as a base64 data URL.
 
     Instantiate:
         ```python
