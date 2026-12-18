@@ -61,6 +61,24 @@ _ALLOWED_SCHEMA_FIELDS = [
 ]
 _ALLOWED_SCHEMA_FIELDS_SET = set(_ALLOWED_SCHEMA_FIELDS)
 
+# Validation constraints that `google.genai.types.Schema` can express natively.
+_SCHEMA_CONSTRAINT_FIELDS = (
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
+)
+
+
+def _copy_schema_constraints(source: Mapping[str, Any], target: dict[str, Any]) -> None:
+    """Copy supported validation constraints from `source` into `target`."""
+    for field in _SCHEMA_CONSTRAINT_FIELDS:
+        if source.get(field) is not None:
+            target[field] = source[field]
+
 
 # Info: This is a FunctionDeclaration(=fc).
 _FunctionDeclarationLike = (
@@ -209,6 +227,8 @@ def _dict_to_genai_schema(
             )  # type: ignore[assignment]
         if "enum" in formatted_schema:
             schema_dict["enum"] = formatted_schema["enum"]
+        if "anyOf" not in formatted_schema:
+            _copy_schema_constraints(formatted_schema, schema_dict)
         if "nullable" in formatted_schema:
             schema_dict["nullable"] = formatted_schema["nullable"]
         if "anyOf" in formatted_schema:
@@ -819,6 +839,9 @@ def _get_properties_from_schema(schema: dict) -> dict[str, Any]:
         if v.get("enum"):
             properties_item["enum"] = v["enum"]
 
+        if "anyOf" not in properties_item:
+            _copy_schema_constraints(v, properties_item)
+
         # Prefer description from the filtered schema, fall back to original
         description = v.get("description") or original_description
         if description and isinstance(description, str):
@@ -886,6 +909,7 @@ def _get_items_from_schema(schema: dict | list | str) -> dict[str, Any]:
             items["required"] = schema["required"]
         if "enum" in schema:
             items["enum"] = schema["enum"]
+        _copy_schema_constraints(schema, items)
     elif schema:
         # str
         items["type"] = _get_type_from_schema({"type": schema})
