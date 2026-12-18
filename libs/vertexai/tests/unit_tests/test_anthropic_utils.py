@@ -1859,3 +1859,97 @@ def test_format_messages_anthropic_preserves_trailing_thinking_block() -> None:
     ]
     _, formatted = _format_messages_anthropic(messages, project="test-project")
     assert formatted[-1]["content"][0]["thinking"] == "considering...  "
+
+
+_GEMINI_THINKING_BLOCK = {
+    "type": "thinking",
+    "thinking": "The user wants 2+2.",
+    # Gemini thought signature, as `ChatGoogleGenerativeAI` stores it
+    "signature": "Z2VtaW5pLXNpZy1ieXRlcw==",
+}
+
+
+@pytest.mark.parametrize("model_provider", ["google_genai", "google_vertexai"])
+def test_format_messages_anthropic_drops_gemini_thinking(model_provider: str) -> None:
+    """Gemini thinking blocks are not sent to Claude.
+
+    Their signatures are Gemini thought signatures, which Anthropic cannot verify.
+    This happens when a conversation moves from Gemini to Claude on Vertex, for
+    example through `ModelFallbackMiddleware`.
+    """
+    gemini_turn = AIMessage(
+        content=[_GEMINI_THINKING_BLOCK, {"type": "text", "text": "It's 4."}],
+        response_metadata={"model_provider": model_provider},
+    )
+
+    _, messages = _format_messages_anthropic(
+        [HumanMessage("What is 2+2?"), gemini_turn, HumanMessage("And times 3?")],
+        project="test-project",
+    )
+
+    assert messages[1] == {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "It's 4."}],
+    }
+
+
+def test_format_messages_anthropic_drops_foreign_redacted_thinking() -> None:
+    """`redacted_thinking` from another provider is dropped as well."""
+    foreign_turn = AIMessage(
+        content=[
+            {"type": "redacted_thinking", "data": "opaque"},
+            {"type": "text", "text": "It's 4."},
+        ],
+        response_metadata={"model_provider": "google_genai"},
+    )
+
+    _, messages = _format_messages_anthropic(
+        [HumanMessage("What is 2+2?"), foreign_turn], project="test-project"
+    )
+
+    assert messages[1]["content"] == [{"type": "text", "text": "It's 4."}]
+
+
+@pytest.mark.parametrize("response_metadata", [{}, {"model_provider": "anthropic"}])
+def test_format_messages_anthropic_keeps_own_thinking(
+    response_metadata: dict[str, Any],
+) -> None:
+    """Claude's own thinking blocks still round-trip unchanged."""
+    claude_turn = AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "2+2=4", "signature": "anthropic-sig"},
+            {"type": "redacted_thinking", "data": "opaque"},
+            {"type": "text", "text": "It's 4."},
+        ],
+        response_metadata=response_metadata,
+    )
+
+    _, messages = _format_messages_anthropic(
+        [HumanMessage("What is 2+2?"), claude_turn], project="test-project"
+    )
+
+    assert messages[1]["content"] == [
+        {"type": "thinking", "thinking": "2+2=4", "signature": "anthropic-sig"},
+        {"type": "redacted_thinking", "data": "opaque"},
+        {"type": "text", "text": "It's 4."},
+    ]
+
+
+@pytest.mark.parametrize("response_metadata", [{}, {"model_provider": "openai"}])
+def test_format_messages_anthropic_drops_refusal(
+    response_metadata: dict[str, Any],
+) -> None:
+    """The Messages API has no `refusal` input block, so it is dropped."""
+    turn = AIMessage(
+        content=[
+            {"type": "text", "text": "Partly answered."},
+            {"type": "refusal", "refusal": "I can't help with the rest."},
+        ],
+        response_metadata=response_metadata,
+    )
+
+    _, messages = _format_messages_anthropic(
+        [HumanMessage("Question"), turn], project="test-project"
+    )
+
+    assert messages[1]["content"] == [{"type": "text", "text": "Partly answered."}]
