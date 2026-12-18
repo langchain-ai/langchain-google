@@ -31,13 +31,11 @@ _MEDIA_OPTIONS: dict[str, tuple[str, ...]] = {
     "resolution": ("media_resolution",),
     "processing": (),
 }
-"""Decisions API media block fields, with other keys accepted for each.
+"""Decisions API media fields, each with the other keys accepted for it.
 
-Each is read from the block itself, then from its `extras`. `media_resolution` is
-the per-part key `ChatGoogleGenerativeAI` reads, so the same block works with both.
-Other keys, such as thought signatures in `extras`, are not sent. `resolution` is not
-sent on audio, which the Decisions API does not support it on. That includes audio
-sent as a `file` block with an `audio/*` MIME type.
+Read from the block, then its `extras`; nothing else in `extras` is sent.
+`media_resolution` is the key `ChatGoogleGenerativeAI` uses, so one block works with
+both.
 """
 
 _RESOLUTION_ENUM_PREFIX = "MEDIA_RESOLUTION_"
@@ -245,7 +243,7 @@ def _to_api_media(block: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(extras, Mapping):
         extras = {}
     for key, aliases in _MEDIA_OPTIONS.items():
-        if key == "resolution" and _is_audio(part):
+        if key == "resolution" and _is_audio(part):  # Not supported on audio.
             continue
         value = _first_set(block, extras, (key, *aliases))
         if key == "resolution":
@@ -277,10 +275,8 @@ def _first_set(
 def _to_api_resolution(value: Any) -> Any:
     """Convert a `google-genai` `MEDIA_RESOLUTION_*` name to a Decisions API value.
 
-    `ChatGoogleGenerativeAI` takes per-part `media_resolution` values such as
-    `MEDIA_RESOLUTION_LOW`, while the Decisions API takes `low`. Other values are
-    sent unchanged. `MEDIA_RESOLUTION_UNSPECIFIED` means the API default, so it is
-    not sent.
+    For example, `MEDIA_RESOLUTION_LOW` becomes `low`. `MEDIA_RESOLUTION_UNSPECIFIED`
+    becomes `None` (API default); other values pass through unchanged.
     """
     value = getattr(value, "value", value)
     if not isinstance(value, str) or not value.upper().startswith(

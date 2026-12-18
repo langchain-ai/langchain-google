@@ -103,8 +103,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     ??? example "Classify an image"
 
         Standard LangChain media blocks are sent as media wherever they appear in the
-        state. Decisions API media options, such as `resolution`, can be set in the
-        block's `extras`.
+        state.
 
         ```python
         from langchain_core.messages import HumanMessage
