@@ -6045,6 +6045,127 @@ def test_thinking_budget_preserved_with_structured_output() -> None:
         )
 
 
+class _ActionItems(BaseModel):
+    title: str
+    items: list[str]
+
+
+_ACTION_ITEMS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "items": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "items"],
+}
+
+_COMPLETE_JSON = '{"title": "Q3", "items": ["Hire two engineers", "Cut cloud spend"]}'
+_TRUNCATED_JSON = '{"title": "Q3", "items": ["Hire two engineers", "Cut cl'
+
+
+def _json_response(
+    text: str, finish_reason: FinishReason, *, final: bool = True
+) -> GenerateContentResponse:
+    return GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(parts=[Part(text=text)]),
+                finish_reason=finish_reason if final else None,
+            )
+        ],
+        usage_metadata=GenerateContentResponseUsageMetadata(
+            prompt_token_count=10, candidates_token_count=20, total_token_count=30
+        ),
+    )
+
+
+@pytest.mark.parametrize("schema", [_ActionItems, _ACTION_ITEMS_SCHEMA])
+def test_structured_output_rejects_max_tokens_truncation(schema: Any) -> None:
+    """JSON cut off at the output limit must not be repaired into a result."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME, google_api_key=SecretStr(FAKE_API_KEY), max_tokens=20
+    )
+    assert llm.client is not None
+    structured_llm = llm.with_structured_output(schema)
+    truncated = _json_response(_TRUNCATED_JSON, FinishReason.MAX_TOKENS)
+
+    with (
+        patch.object(llm.client.models, "generate_content", return_value=truncated),
+        pytest.raises(OutputParserException, match="MAX_TOKENS"),
+    ):
+        structured_llm.invoke("Extract the action items")
+
+    raw_llm = llm.with_structured_output(schema, include_raw=True)
+    with patch.object(llm.client.models, "generate_content", return_value=truncated):
+        result = cast("dict", raw_llm.invoke("Extract the action items"))
+    assert result["parsed"] is None
+    assert isinstance(result["parsing_error"], OutputParserException)
+    assert result["raw"].response_metadata["finish_reason"] == "MAX_TOKENS"
+
+
+def test_structured_output_stream_rejects_max_tokens_truncation() -> None:
+    """A streamed response cut off at the output limit raises at the end."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME, google_api_key=SecretStr(FAKE_API_KEY), max_tokens=20
+    )
+    assert llm.client is not None
+    structured_llm = llm.with_structured_output(_ActionItems)
+    chunks = [
+        _json_response(_TRUNCATED_JSON[:20], FinishReason.MAX_TOKENS, final=False),
+        _json_response(_TRUNCATED_JSON[20:], FinishReason.MAX_TOKENS),
+    ]
+
+    with (
+        patch.object(
+            llm.client.models, "generate_content_stream", return_value=iter(chunks)
+        ),
+        pytest.raises(OutputParserException, match="MAX_TOKENS"),
+    ):
+        list(structured_llm.stream("Extract the action items"))
+
+
+async def test_structured_output_astream_rejects_max_tokens_truncation() -> None:
+    """The async stream rejects output cut off at the output limit too."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME, google_api_key=SecretStr(FAKE_API_KEY), max_tokens=20
+    )
+    assert llm.async_client is not None
+    structured_llm = llm.with_structured_output(_ACTION_ITEMS_SCHEMA)
+
+    async def _responses() -> AsyncIterator[GenerateContentResponse]:
+        yield _json_response(_TRUNCATED_JSON[:20], FinishReason.MAX_TOKENS, final=False)
+        yield _json_response(_TRUNCATED_JSON[20:], FinishReason.MAX_TOKENS)
+
+    with (
+        patch.object(
+            llm.async_client.models,
+            "generate_content_stream",
+            AsyncMock(return_value=_responses()),
+        ),
+        pytest.raises(OutputParserException, match="MAX_TOKENS"),
+    ):
+        _ = [chunk async for chunk in structured_llm.astream("Extract the items")]
+
+
+@pytest.mark.parametrize("schema", [_ActionItems, _ACTION_ITEMS_SCHEMA])
+def test_structured_output_parses_complete_response(schema: Any) -> None:
+    """A complete response still parses after the truncation check."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME, google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    assert llm.client is not None
+    structured_llm = llm.with_structured_output(schema)
+    complete = _json_response(_COMPLETE_JSON, FinishReason.STOP)
+
+    with patch.object(llm.client.models, "generate_content", return_value=complete):
+        result = structured_llm.invoke("Extract the action items")
+
+    expected = json.loads(_COMPLETE_JSON)
+    if isinstance(result, BaseModel):
+        result = result.model_dump()
+    assert result == expected
+
+
 def test_thinking_level_preserved_with_structured_output() -> None:
     """Test that `thinking_level` is preserved when using `with_structured_output`."""
 
