@@ -1714,6 +1714,8 @@ _FIXED_SAMPLING_AND_NO_PREFILL_MODELS = frozenset(
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-helium",
+        "gemini-4-helium",
     }
 )
 _CUSTOM_SAMPLING_PARAMETERS = ("temperature", "top_k", "top_p")
@@ -1738,13 +1740,42 @@ def _uses_fixed_sampling_and_disallows_prefill(model_name: str) -> bool:
 
 _GEMINI_MAJOR_VERSION = re.compile(r"gemini-(\d+)")
 
+# Unversioned names that are not new chat models: aliases from before Gemini 3,
+# such as `gemini-pro` or `gemini-flash-latest`, and embedding models. Google
+# names new models without a version number (for example `gemini-helium`), so
+# other unversioned names are treated as current.
+_PRE_GEMINI_3_UNVERSIONED_NAMES = frozenset({"pro", "flash", "ultra", "embedding"})
+
 
 def _is_gemini_3_or_later(model_name: str) -> bool:
-    """Checks if the model is Gemini 3 or later."""
+    """Checks if the model is Gemini 3 or later.
+
+    Versioned names, such as `gemini-4-hydrogen`, are compared by major version.
+    Names with no digits, such as `gemini-helium`, are current models, except the
+    older aliases in `_PRE_GEMINI_3_UNVERSIONED_NAMES`.
+    """
     normalized = _normalize_gemini_model_name(model_name)
     if not normalized:
         return False
-    return any(int(major) >= 3 for major in _GEMINI_MAJOR_VERSION.findall(normalized))
+    majors = _GEMINI_MAJOR_VERSION.findall(normalized)
+    if majors:
+        return any(int(major) >= 3 for major in majors)
+    return _is_unversioned_current_gemini(normalized)
+
+
+def _is_unversioned_current_gemini(model_name: str) -> bool:
+    """Checks if the model is a current Gemini model named without a version.
+
+    For example `gemini-helium`, but not older aliases such as
+    `gemini-pro` or `gemini-flash-latest`.
+    """
+    normalized = _normalize_gemini_model_name(model_name)
+    if not normalized.startswith("gemini-"):
+        return False
+    name = re.sub(r"-\d{3}$", "", normalized).removeprefix("gemini-")
+    if not name or any(char.isdigit() for char in name):
+        return False
+    return name.split("-", 1)[0] not in _PRE_GEMINI_3_UNVERSIONED_NAMES
 
 
 def _is_gemini_25_model(model_name: str) -> bool:
@@ -4895,7 +4926,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                 "gemini-4-",
                 "gemini-4.",
             )
-        )
+        ) or _is_unversioned_current_gemini(model)
 
     @classmethod
     def is_lc_serializable(cls) -> bool:
@@ -5287,7 +5318,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         if code_execution is not None:
             if not self._supports_code_execution:
                 msg = (
-                    "Code execution is only supported on Gemini 2, 3, and 4 models. "
+                    "Code execution is only supported on Gemini 2 and later models. "
                     f"Current model: {self.model}"
                 )
                 raise ValueError(msg)
