@@ -33,10 +33,14 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     confidence, and token usage so application code can decide whether to act,
     route, or request human review.
 
-    `ChoiceAnswer.confidence` and `ScoreAnswer.confidence` are the probability of the
-    selected label or level. The API's `NoulAnswer` confidence, `max(noul, 1 - noul)`,
-    is not kept because it can be computed from `noul`. `NoulAnswer.noul` is always
-    between `0.01` and `0.99`, so a threshold above `0.99` never matches.
+    `ChoiceAnswer.confidence` is the probability of the selected label.
+    `ScoreAnswer.confidence` depends on the model: on `gemini-decision-1` it is the
+    probability of the most likely level, and on `gemini-decision-2` it reflects how
+    tightly the probabilities cluster around `score`. The API's `NoulAnswer`
+    confidence, `max(noul, 1 - noul)`, is not kept because it can be computed from
+    `noul`. On `gemini-decision-1`, `NoulAnswer.noul` is always between `0.01` and
+    `0.99`, so a threshold above `0.99` never matches; `gemini-decision-2` covers the
+    full `0` to `1` range. Recheck thresholds when changing models.
 
     Requests always use the Gemini Developer API.
 
@@ -46,6 +50,8 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     with `base64` or `url` data) are sent as native media at the position where they
     appear in the JSON text. Decisions API media options, such as `resolution` or
     document `processing`, can be set on a media block or in its `extras`.
+    `media_resolution`, as used by `ChatGoogleGenerativeAI`, is also accepted.
+    `resolution` is not sent on audio, which the API does not support it on.
 
     Args:
         model: Decisions model used to answer questions.
@@ -73,7 +79,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
 
         from langchain_google_genai import GoogleGenAIClassifier
 
-        classifier = GoogleGenAIClassifier(model="gemini-decision-1")
+        classifier = GoogleGenAIClassifier(model="gemini-decision-2")
         response = classifier.invoke(
             {
                 "state": "Stripe has failed to connect for three days. Help ASAP.",
@@ -131,7 +137,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     """
 
     model: str = Field(min_length=1)
-    """Decisions model name, such as `gemini-decision-1`."""
+    """Decisions model name, such as `gemini-decision-2`."""
 
     google_api_key: SecretStr | None = Field(
         alias="api_key",

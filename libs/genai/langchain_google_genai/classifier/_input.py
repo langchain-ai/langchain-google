@@ -27,12 +27,19 @@ _MEDIA_TYPES = {
 }
 """LangChain standard media block types mapped to Decisions API input types."""
 
-_MEDIA_OPTIONS = ("resolution", "processing")
-"""Decisions API media block fields read from a standard media block.
+_MEDIA_OPTIONS: dict[str, tuple[str, ...]] = {
+    "resolution": ("media_resolution",),
+    "processing": (),
+}
+"""Decisions API media block fields, with other keys accepted for each.
 
-Each is read from the block itself, then from its `extras`. Other keys, such as
-thought signatures in `extras`, are not sent.
+Each is read from the block itself, then from its `extras`. `media_resolution` is
+the per-part key `ChatGoogleGenerativeAI` reads, so the same block works with both.
+Other keys, such as thought signatures in `extras`, are not sent. `resolution` is not
+sent on audio, which the Decisions API does not support it on.
 """
+
+_RESOLUTION_ENUM_PREFIX = "MEDIA_RESOLUTION_"
 
 
 def _to_decision_input(state: State) -> str | list[dict[str, Any]]:
@@ -236,10 +243,40 @@ def _to_api_media(block: Mapping[str, Any]) -> dict[str, Any]:
     extras = block.get("extras")
     if not isinstance(extras, Mapping):
         extras = {}
-    for key in _MEDIA_OPTIONS:
-        value = block.get(key)
-        if value is None:
-            value = extras.get(key)
+    for key, aliases in _MEDIA_OPTIONS.items():
+        if key == "resolution" and part["type"] == "audio":
+            continue
+        value = _first_set(block, extras, (key, *aliases))
+        if key == "resolution":
+            value = _to_api_resolution(value)
         if value is not None:
             part[key] = value
     return part
+
+
+def _first_set(
+    block: Mapping[str, Any], extras: Mapping[str, Any], keys: Sequence[str]
+) -> Any:
+    """Return the first non-`None` value for `keys`, from the block, then `extras`."""
+    for source in (block, extras):
+        for key in keys:
+            if (value := source.get(key)) is not None:
+                return value
+    return None
+
+
+def _to_api_resolution(value: Any) -> Any:
+    """Convert a `google-genai` `MEDIA_RESOLUTION_*` name to a Decisions API value.
+
+    `ChatGoogleGenerativeAI` takes per-part `media_resolution` values such as
+    `MEDIA_RESOLUTION_LOW`, while the Decisions API takes `low`. Other values are
+    sent unchanged. `MEDIA_RESOLUTION_UNSPECIFIED` means the API default, so it is
+    not sent.
+    """
+    value = getattr(value, "value", value)
+    if not isinstance(value, str) or not value.upper().startswith(
+        _RESOLUTION_ENUM_PREFIX
+    ):
+        return value
+    level = value[len(_RESOLUTION_ENUM_PREFIX) :].lower()
+    return None if level == "unspecified" else level
