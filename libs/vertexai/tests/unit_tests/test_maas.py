@@ -1,7 +1,10 @@
 import json
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
 
+import httpx
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.utils.function_calling import convert_to_openai_function
@@ -9,6 +12,7 @@ from langchain_core.utils.function_calling import convert_to_openai_function
 from langchain_google_vertexai import __version__
 from langchain_google_vertexai.model_garden_maas import get_vertex_maas_model
 from langchain_google_vertexai.model_garden_maas.llama import (
+    VertexModelGardenLlama,
     _parse_response_candidate_llama,
 )
 
@@ -167,3 +171,88 @@ def test_parse_response() -> None:
             "type": "tool_call",
         }
     ]
+
+
+_COMPLETION = {
+    "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+    "usage": {},
+}
+
+
+def _llama_with_flaky_client(
+    max_retries: int, requests: list[httpx.Request]
+) -> VertexModelGardenLlama:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            raise httpx.ConnectError("boom")
+        return httpx.Response(200, json=_COMPLETION)
+
+    with patch(
+        "langchain_google_vertexai.model_garden_maas._base._get_token",
+        return_value="test-token",
+    ):
+        llm = VertexModelGardenLlama(
+            model=_MODEL_NAME,
+            project="test-project",
+            location="us-central1",
+            max_retries=max_retries,
+        )
+    llm.client = httpx.Client(
+        base_url="https://test", transport=httpx.MockTransport(handler)
+    )
+    return llm
+
+
+@pytest.fixture
+def no_retry_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    sleep: Callable[[float], None] = lambda _: None  # noqa: E731
+    monkeypatch.setattr("tenacity.nap.time.sleep", sleep)
+
+
+@pytest.mark.usefixtures("no_retry_sleep")
+def test_sync_invoke_retries_on_request_error() -> None:
+    requests: list[httpx.Request] = []
+    llm = _llama_with_flaky_client(max_retries=3, requests=requests)
+    result = llm.invoke([HumanMessage("hello")])
+    assert result.content == "hi"
+    assert len(requests) == 2
+
+
+@pytest.mark.usefixtures("no_retry_sleep")
+def test_sync_invoke_raises_when_retries_exhausted() -> None:
+    requests: list[httpx.Request] = []
+    llm = _llama_with_flaky_client(max_retries=1, requests=requests)
+    with pytest.raises(httpx.ConnectError):
+        llm.invoke([HumanMessage("hello")])
+    assert len(requests) == 1
+
+
+@pytest.mark.usefixtures("no_retry_sleep")
+def test_sync_stream_request_has_no_run_manager() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=(
+                b'data: {"choices": [{"delta": {"role": "assistant", '
+                b'"content": "hi"}}]}\n\ndata: [DONE]\n\n'
+            ),
+        )
+
+    with patch(
+        "langchain_google_vertexai.model_garden_maas._base._get_token",
+        return_value="test-token",
+    ):
+        llm = VertexModelGardenLlama(
+            model=_MODEL_NAME, project="test-project", location="us-central1"
+        )
+    llm.client = httpx.Client(
+        base_url="https://test", transport=httpx.MockTransport(handler)
+    )
+    list(llm.stream([HumanMessage("hello")]))
+    assert len(requests) == 1
+    assert "run_manager" not in json.loads(requests[0].content)
