@@ -1,4 +1,5 @@
 import warnings
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -10,10 +11,12 @@ from google.cloud.aiplatform_v1beta1.types import (
     GenerationConfig,
     Part,
 )
+from langchain_core.messages import AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk
 from pydantic import model_validator
 from typing_extensions import Self
 
-from langchain_google_vertexai import __version__
+from langchain_google_vertexai import ChatVertexAI, __version__
 from langchain_google_vertexai._base import (
     _BaseVertexAIModelGarden,
     _get_prediction_client,
@@ -226,3 +229,44 @@ def test_timeout_parameter() -> None:
     llm = VertexAI(model=_DEFAULT_MODEL_NAME, project="test-project", timeout=30.0)
     assert llm.timeout == 30.0
     assert llm.client.timeout == 30.0
+
+
+_USAGE_ONLY_CHUNK = ChatGenerationChunk(
+    message=AIMessageChunk(
+        content="",
+        usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    ),
+    generation_info={},
+)
+_EXPECTED_USAGE = {
+    "input_tokens": 10,
+    "output_tokens": 5,
+    "total_tokens": 15,
+    "prompt_token_count": 10,
+    "candidates_token_count": 5,
+    "total_token_count": 15,
+}
+
+
+def test_stream_preserves_usage_only_chunk() -> None:
+    def _fake_stream(*_args: Any, **_kwargs: Any) -> Iterator[ChatGenerationChunk]:
+        yield _USAGE_ONLY_CHUNK
+
+    llm = VertexAI(model_name=_DEFAULT_GEMINI_MODEL, project="test-proj")
+    with patch.object(ChatVertexAI, "_stream", _fake_stream):
+        chunks = list(llm._stream("hi"))
+
+    assert chunks[0].generation_info == {"usage_metadata": _EXPECTED_USAGE}
+
+
+async def test_astream_preserves_usage_only_chunk() -> None:
+    async def _fake_astream(
+        *_args: Any, **_kwargs: Any
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        yield _USAGE_ONLY_CHUNK
+
+    llm = VertexAI(model_name=_DEFAULT_GEMINI_MODEL, project="test-proj")
+    with patch.object(ChatVertexAI, "_astream", _fake_astream):
+        chunks = [c async for c in llm._astream("hi")]
+
+    assert chunks[0].generation_info == {"usage_metadata": _EXPECTED_USAGE}

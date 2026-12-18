@@ -9529,6 +9529,25 @@ def test_stream_empty_candidates_preserves_usage_metadata() -> None:
     assert chunk_msg.usage_metadata["total_tokens"] == 15
 
 
+def test_empty_candidates_preserves_usage_metadata() -> None:
+    """Non-streaming response with empty candidates still attaches usage_metadata."""
+    response = GenerateContentResponse(
+        candidates=[],
+        usage_metadata=GenerateContentResponseUsageMetadata(
+            prompt_token_count=10,
+            candidates_token_count=0,
+            total_token_count=10,
+        ),
+    )
+    result = _response_to_result(response, stream=False)
+    message = result.generations[0].message
+    assert message.content == ""
+    assert isinstance(message, AIMessage)
+    assert message.usage_metadata is not None
+    assert message.usage_metadata["input_tokens"] == 10
+    assert message.usage_metadata["total_tokens"] == 10
+
+
 @pytest.mark.parametrize(
     ("finish_reason", "expected"),
     [
