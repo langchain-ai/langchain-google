@@ -33,14 +33,11 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     confidence, and token usage so application code can decide whether to act,
     route, or request human review.
 
-    `ChoiceAnswer.confidence` is the probability of the selected label.
-    `ScoreAnswer.confidence` depends on the model: on `gemini-decision-1` it is the
-    probability of the most likely level, and on `gemini-decision-2` it reflects how
-    tightly the probabilities cluster around `score`. The API's `NoulAnswer`
-    confidence, `max(noul, 1 - noul)`, is not kept because it can be computed from
-    `noul`. On `gemini-decision-1`, `NoulAnswer.noul` is always between `0.01` and
-    `0.99`, so a threshold above `0.99` never matches; `gemini-decision-2` covers the
-    full `0` to `1` range. Recheck thresholds when changing models.
+    `ChoiceAnswer.confidence` is the probability of the selected label. How
+    `ScoreAnswer.confidence` is computed, and the range `NoulAnswer.noul` can take,
+    differ between Decisions models, so recheck thresholds when changing models. The
+    API's `NoulAnswer` confidence, `max(noul, 1 - noul)`, is not kept because it can
+    be computed from `noul`.
 
     Requests always use the Gemini Developer API.
 
