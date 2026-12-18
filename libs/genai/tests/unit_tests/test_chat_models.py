@@ -392,6 +392,9 @@ def test_carbon_request(reasoning_effort: Literal["low", "medium", "high"]) -> N
         "models/gemini-4-carbon",
         "projects/test/locations/global/publishers/google/models/gemini-4-carbon",
         "us.gemini-4-carbon",
+        "gemini-helium",
+        "models/gemini-helium",
+        "gemini-4-helium",
     ],
 )
 def test_code_execution_supported_models(model_name: str) -> None:
@@ -412,7 +415,14 @@ def test_code_execution_supported_models(model_name: str) -> None:
 
 @pytest.mark.parametrize(
     "model_name",
-    ["gemma-3-27b-it", "gemini-20-flash", "custom-gemini-4-carbon", "gemini-5-pro"],
+    [
+        "gemma-3-27b-it",
+        "gemini-20-flash",
+        "custom-gemini-4-carbon",
+        "gemini-5-pro",
+        "gemini-pro",
+        "gemini-flash-latest",
+    ],
 )
 def test_code_execution_unsupported_models(model_name: str) -> None:
     llm = ChatGoogleGenerativeAI(
@@ -587,6 +597,8 @@ def test_parse_history() -> None:
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-helium",
+        "gemini-4-helium",
         "gemini-2.5-flash",
         "gemini-2.5-pro",
     ],
@@ -6231,6 +6243,9 @@ def test_thinking_budget_and_include_thoughts_with_structured_output() -> None:
         ("gemini-4-carbon", True),
         ("gemini-4-hydrogen", True),
         ("gemini-4-neon", True),
+        ("gemini-helium", True),
+        ("models/gemini-helium", True),
+        ("gemini-4-helium", True),
         ("gemini-3.5-flash", False),
         ("gemini-3.1-flash-lite", False),
         ("gemini-3.6-flash-preview", False),
@@ -6254,6 +6269,35 @@ def test_is_new_gemini_model() -> None:
     assert _is_gemini_3_or_later("gemini-1.0-pro") is False
     assert _is_gemini_3_or_later("") is False
     assert _is_gemini_3_or_later(None) is False  # type: ignore
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # Google names new models without a version number.
+        ("gemini-helium", True),
+        ("gemini-4-helium", True),
+        ("models/gemini-helium", True),
+        ("GEMINI-HELIUM", True),
+        ("gemini-helium-001", True),
+        ("gemini-example", True),
+        # Unversioned names that are not new models keep their old result.
+        ("gemini-pro", False),
+        ("gemini-pro-vision", False),
+        ("gemini-ultra", False),
+        ("gemini-flash-latest", False),
+        ("gemini-flash-lite-latest", False),
+        ("gemini-pro-latest", False),
+        ("gemini-exp-1206", False),
+        ("gemini-embedding-001", False),
+        ("gemini-live-2.5-flash-preview", False),
+        ("gemma-3-27b-it", False),
+        ("gemini", False),
+        ("gemini-", False),
+    ],
+)
+def test_is_gemini_3_or_later_unversioned_names(model: str, *, expected: bool) -> None:
+    assert _is_gemini_3_or_later(model) is expected
 
 
 def test_is_gemini_25_model() -> None:
@@ -6315,7 +6359,10 @@ def _unsigned_tool_call_history() -> list[BaseMessage]:
         ("gemini-2.5-pro", True),
         ("models/gemini-2.5-flash", True),
         ("gemini-3.5-flash-lite", True),
+        ("gemini-helium", True),
+        ("gemini-example", True),
         ("gemini-2.5-flash-lite", False),
+        ("gemini-flash-latest", False),
         ("gemini-2.0-flash", False),
     ],
 )
@@ -6950,6 +6997,56 @@ def test_neon_request(
     assert config.thinking_config.thinking_level == reasoning_effort.upper()
 
 
+@pytest.mark.parametrize("model", ["gemini-helium", "gemini-4-helium"])
+@pytest.mark.parametrize(
+    "reasoning_effort", ["minimal", "low", "medium", "high", "xhigh"]
+)
+def test_helium_request(
+    model: str,
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"],
+) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        reasoning_effort=reasoning_effort,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request([HumanMessage(content="Solve this problem")])
+    config = request["config"]
+    assert request["model"] == model
+    assert config.temperature is None
+    assert config.thinking_config is not None
+    assert config.thinking_config.thinking_level == reasoning_effort.upper()
+
+
+def test_helium_profile() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-helium",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    assert llm.profile is not None
+    expected = {
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "pdf_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "tool_calling": True,
+        "structured_output": True,
+        "temperature": False,
+        "reasoning_effort_default": "high",
+    }
+    assert {key: llm.profile.get(key) for key in expected} == expected
+
+
 @pytest.mark.parametrize(
     "model_name",
     ["gemini-4-carbon", "gemini-3.5-flash", "models/gemini-4-carbon", "gemini-x"],
@@ -7055,6 +7152,16 @@ def test_xhigh_thinking_level_uses_profile_override() -> None:
         ("gemini-4-carbon", ["low", "medium", "high"], "medium"),
         ("gemini-4-hydrogen", ["low", "medium", "high", "xhigh"], "high"),
         ("gemini-4-neon", ["low", "medium", "high", "xhigh"], "high"),
+        (
+            "gemini-helium",
+            ["minimal", "low", "medium", "high", "xhigh"],
+            "high",
+        ),
+        (
+            "gemini-4-helium",
+            ["minimal", "low", "medium", "high", "xhigh"],
+            "high",
+        ),
         ("gemini-2.5-pro", None, None),
     ],
 )
@@ -7163,6 +7270,8 @@ def test_generation_config_constructor_defaults_are_preserved() -> None:
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-helium",
+        "gemini-4-helium",
         "gemini-2.5-flash",
         "gemini-2.5-pro",
     ],
