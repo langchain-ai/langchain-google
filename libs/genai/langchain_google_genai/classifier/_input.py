@@ -27,13 +27,27 @@ _MEDIA_TYPES = {
 }
 """LangChain standard media block types mapped to Decisions API input types."""
 
+_MEDIA_OPTIONS: dict[str, tuple[str, ...]] = {
+    "resolution": ("media_resolution",),
+    "processing": (),
+}
+"""Decisions API media fields, each with the other keys accepted for it.
+
+Read from the block, then its `extras`; nothing else in `extras` is sent.
+`media_resolution` is the key `ChatGoogleGenerativeAI` uses, so one block works with
+both.
+"""
+
+_RESOLUTION_ENUM_PREFIX = "MEDIA_RESOLUTION_"
+
 
 def _to_decision_input(state: State) -> str | list[dict[str, Any]]:
     """Convert state to a string or a list of Decisions API content blocks.
 
     Strings are sent as-is. Any other state is serialized to JSON text, with
     LangChain standard media blocks sent as native media blocks at the position where
-    they appear in the text.
+    they appear in the text. Media options (`resolution`, `processing`) set on a
+    media block or in its `extras` are sent as fields of the API media block.
 
     Args:
         state: Text, messages, or structured state to classify.
@@ -225,4 +239,49 @@ def _to_api_media(block: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError(msg)
     if mime_type:
         part["mime_type"] = mime_type
+    extras = block.get("extras")
+    if not isinstance(extras, Mapping):
+        extras = {}
+    for key, aliases in _MEDIA_OPTIONS.items():
+        if key == "resolution" and _is_audio(part):  # Not supported on audio.
+            continue
+        value = _first_set(block, extras, (key, *aliases))
+        if key == "resolution":
+            value = _to_api_resolution(value)
+        if value is not None:
+            part[key] = value
     return part
+
+
+def _is_audio(part: Mapping[str, Any]) -> bool:
+    """Return whether a Decisions API media part holds audio, by type or MIME type."""
+    mime_type = part.get("mime_type")
+    return part["type"] == "audio" or (
+        isinstance(mime_type, str) and mime_type.lower().startswith("audio/")
+    )
+
+
+def _first_set(
+    block: Mapping[str, Any], extras: Mapping[str, Any], keys: Sequence[str]
+) -> Any:
+    """Return the first non-`None` value for `keys`, from the block, then `extras`."""
+    for source in (block, extras):
+        for key in keys:
+            if (value := source.get(key)) is not None:
+                return value
+    return None
+
+
+def _to_api_resolution(value: Any) -> Any:
+    """Convert a `google-genai` `MEDIA_RESOLUTION_*` name to a Decisions API value.
+
+    For example, `MEDIA_RESOLUTION_LOW` becomes `low`. `MEDIA_RESOLUTION_UNSPECIFIED`
+    becomes `None` (API default); other values pass through unchanged.
+    """
+    value = getattr(value, "value", value)
+    if not isinstance(value, str) or not value.upper().startswith(
+        _RESOLUTION_ENUM_PREFIX
+    ):
+        return value
+    level = value[len(_RESOLUTION_ENUM_PREFIX) :].lower()
+    return None if level == "unspecified" else level
