@@ -45,10 +45,9 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     messages, is sent as JSON text, with messages converted to role/content objects.
     LangChain standard media blocks (`type` of `image`, `audio`, `video`, or `file`,
     with `base64` or `url` data) are sent as native media at the position where they
-    appear in the JSON text. Decisions API media options, such as `resolution` or
-    document `processing`, can be set on a media block or in its `extras`.
-    `media_resolution`, as used by `ChatGoogleGenerativeAI`, is also accepted.
-    `resolution` is not sent on audio, which the API does not support it on.
+    appear in the JSON text. Media options such as `resolution` (or
+    `media_resolution`) and document `processing` can be set on the block or in its
+    `extras`.
 
     Args:
         model: Decisions model used to answer questions.
