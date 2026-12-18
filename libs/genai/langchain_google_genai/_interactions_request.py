@@ -63,6 +63,7 @@ from langchain_google_genai.chat_models import (
     ChatGoogleGenerativeAIError,
     GoogleInvalidRequestError,
     _block_signature,
+    _drop_gateway_headers,
     _function_call_signatures_from_content,
     _gemini_system_input_block,
     _get_default_model_profile,
@@ -3302,6 +3303,9 @@ def _prepare_interactions_request(
     call_extra_headers = kw.pop("extra_headers", None)
     if isinstance(call_extra_headers, Mapping):
         merged_headers.update(call_extra_headers)
+    merged_headers = _drop_gateway_headers(
+        merged_headers, getattr(model_instance, "_langsmith_gateway_headers", None)
+    )
 
     per_req_api_ver = kw.pop("api_version", None) or (
         per_req_http.api_version if per_req_http is not None else None
