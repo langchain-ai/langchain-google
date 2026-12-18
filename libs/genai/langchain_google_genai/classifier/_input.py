@@ -36,7 +36,8 @@ _MEDIA_OPTIONS: dict[str, tuple[str, ...]] = {
 Each is read from the block itself, then from its `extras`. `media_resolution` is
 the per-part key `ChatGoogleGenerativeAI` reads, so the same block works with both.
 Other keys, such as thought signatures in `extras`, are not sent. `resolution` is not
-sent on audio, which the Decisions API does not support it on.
+sent on audio, which the Decisions API does not support it on. That includes audio
+sent as a `file` block with an `audio/*` MIME type.
 """
 
 _RESOLUTION_ENUM_PREFIX = "MEDIA_RESOLUTION_"
@@ -244,7 +245,7 @@ def _to_api_media(block: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(extras, Mapping):
         extras = {}
     for key, aliases in _MEDIA_OPTIONS.items():
-        if key == "resolution" and part["type"] == "audio":
+        if key == "resolution" and _is_audio(part):
             continue
         value = _first_set(block, extras, (key, *aliases))
         if key == "resolution":
@@ -252,6 +253,14 @@ def _to_api_media(block: Mapping[str, Any]) -> dict[str, Any]:
         if value is not None:
             part[key] = value
     return part
+
+
+def _is_audio(part: Mapping[str, Any]) -> bool:
+    """Return whether a Decisions API media part holds audio, by type or MIME type."""
+    mime_type = part.get("mime_type")
+    return part["type"] == "audio" or (
+        isinstance(mime_type, str) and mime_type.lower().startswith("audio/")
+    )
 
 
 def _first_set(

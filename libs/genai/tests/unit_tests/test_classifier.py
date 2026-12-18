@@ -530,6 +530,36 @@ def test_media_resolution_aliases(
     }
 
 
+@pytest.mark.parametrize("mime_type", ["audio/wav", "AUDIO/MPEG"])
+def test_audio_file_block_drops_resolution(mime_type: str) -> None:
+    block = {
+        "type": "file",
+        "base64": "AAAA",
+        "mime_type": mime_type,
+        "resolution": "low",
+        "media_resolution": "MEDIA_RESOLUTION_LOW",
+    }
+
+    content = _to_decision_input({"media": block})
+
+    assert isinstance(content, list)
+    assert content[1] == {"type": "document", "data": "AAAA", "mime_type": mime_type}
+
+
+def test_pdf_file_block_keeps_resolution() -> None:
+    block = {
+        "type": "file",
+        "base64": "AAAA",
+        "mime_type": "application/pdf",
+        "resolution": "low",
+    }
+
+    content = _to_decision_input({"media": block})
+
+    assert isinstance(content, list)
+    assert content[1]["resolution"] == "low"
+
+
 def test_media_options_in_messages_are_sent() -> None:
     messages = [
         HumanMessage(
