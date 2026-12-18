@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from google import genai
+from google.genai.types import PartMediaResolutionLevel
 from langchain_core.decisions import Box, Choice, Noul, Score
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -479,6 +480,52 @@ def test_media_options_are_sent(
         "type": "document",
         "uri": "https://example.com/c.pdf",
         "mime_type": "application/pdf",
+        **expected,
+    }
+
+
+@pytest.mark.parametrize(
+    ("block_type", "options", "expected"),
+    [
+        ("image", {"media_resolution": "MEDIA_RESOLUTION_LOW"}, {"resolution": "low"}),
+        (
+            "image",
+            {"media_resolution": "media_resolution_ultra_high"},
+            {"resolution": "ultra_high"},
+        ),
+        (
+            "image",
+            {"media_resolution": PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH},
+            {"resolution": "high"},
+        ),
+        ("image", {"extras": {"media_resolution": "low"}}, {"resolution": "low"}),
+        (
+            "image",
+            {"resolution": "high", "media_resolution": "MEDIA_RESOLUTION_LOW"},
+            {"resolution": "high"},
+        ),
+        ("image", {"media_resolution": "MEDIA_RESOLUTION_UNSPECIFIED"}, {}),
+        ("audio", {"resolution": "low"}, {}),
+        ("audio", {"media_resolution": "MEDIA_RESOLUTION_LOW"}, {}),
+    ],
+)
+def test_media_resolution_aliases(
+    block_type: str, options: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    block = {
+        "type": block_type,
+        "base64": "AAAA",
+        "mime_type": "image/png" if block_type == "image" else "audio/wav",
+        **options,
+    }
+
+    content = _to_decision_input({"media": block})
+
+    assert isinstance(content, list)
+    assert content[1] == {
+        "type": block_type,
+        "data": "AAAA",
+        "mime_type": block["mime_type"],
         **expected,
     }
 
