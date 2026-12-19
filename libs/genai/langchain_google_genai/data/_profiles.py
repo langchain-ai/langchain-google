@@ -18,6 +18,7 @@ from typing import Any
 _PROFILES: dict[str, dict[str, Any]] = {
     "deep-research-max-preview-04-2026": {
         "name": "Deep Research Max Preview (Apr-21-2026)",
+        "status": "beta",
         "release_date": "2026-04-21",
         "last_updated": "2026-04-21",
         "open_weights": False,
@@ -45,6 +46,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "deep-research-preview-04-2026": {
         "name": "Deep Research Preview (Apr-21-2026)",
+        "status": "beta",
         "release_date": "2026-04-21",
         "last_updated": "2026-04-21",
         "open_weights": False,
@@ -104,7 +106,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-2.5-flash-image": {
         "name": "Nano Banana",
-        "status": "deprecated",
         "release_date": "2025-10-02",
         "last_updated": "2025-10-02",
         "open_weights": False,
@@ -159,7 +160,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-2.5-flash-preview-tts": {
         "name": "Gemini 2.5 Flash Preview TTS",
-        "status": "deprecated",
+        "status": "beta",
         "release_date": "2025-05-01",
         "last_updated": "2025-05-01",
         "open_weights": False,
@@ -217,7 +218,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-2.5-pro-preview-tts": {
         "name": "Gemini 2.5 Pro Preview TTS",
-        "status": "deprecated",
+        "status": "beta",
         "release_date": "2025-05-01",
         "last_updated": "2025-05-01",
         "open_weights": False,
@@ -243,6 +244,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3-flash-preview": {
         "name": "Gemini 3 Flash Preview",
+        "status": "beta",
         "release_date": "2025-12-17",
         "last_updated": "2025-12-17",
         "open_weights": False,
@@ -258,6 +260,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -265,12 +273,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "high",
         "cache": {
             "implicit": True,
@@ -293,6 +295,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "high",
+        ],
         "tool_calling": False,
         "attachment": True,
         "temperature": True,
@@ -301,17 +307,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_tool_message": True,
         "tool_choice": True,
         "cache": False,
-    },
-    "gemini-3-pro-preview": {
-        "image_url_inputs": True,
-        "pdf_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
-        "reasoning_effort_levels": [
-            "low",
-            "high",
-        ],
-        "reasoning_effort_default": "high",
     },
     "gemini-3.1-flash-image": {
         "name": "Nano Banana 2",
@@ -331,6 +326,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "high",
+        ],
         "tool_calling": False,
         "attachment": True,
         "temperature": True,
@@ -339,20 +338,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "tool_choice": True,
         "cache": False,
     },
-    "gemini-3.1-flash-image-preview": {
-        "image_url_inputs": True,
-        "pdf_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "high",
-        ],
-        "reasoning_effort_default": "minimal",
-    },
     "gemini-3.1-flash-lite": {
         "name": "Gemini 3.1 Flash Lite",
-        "status": "deprecated",
         "release_date": "2026-05-07",
         "last_updated": "2026-05-07",
         "open_weights": False,
@@ -368,6 +355,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -375,12 +368,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "minimal",
         "cache": {
             "implicit": True,
@@ -404,6 +391,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": False,
         "attachment": True,
@@ -413,21 +404,9 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "tool_choice": True,
         "cache": False,
     },
-    "gemini-3.1-flash-lite-preview": {
-        "image_url_inputs": True,
-        "pdf_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-        ],
-        "reasoning_effort_default": "minimal",
-    },
     "gemini-3.1-flash-live-preview": {
         "name": "Gemini 3.1 Flash Live Preview",
+        "status": "beta",
         "release_date": "2026-03-26",
         "last_updated": "2026-03-26",
         "open_weights": False,
@@ -442,6 +421,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": True,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": False,
         "attachment": True,
@@ -454,7 +439,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3.1-flash-tts-preview": {
         "name": "Gemini 3.1 Flash TTS Preview",
-        "status": "deprecated",
+        "status": "beta",
         "release_date": "2026-04-15",
         "last_updated": "2026-04-15",
         "open_weights": False,
@@ -480,6 +465,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3.1-pro-preview": {
         "name": "Gemini 3.1 Pro Preview",
+        "status": "beta",
         "release_date": "2026-02-19",
         "last_updated": "2026-02-19",
         "open_weights": False,
@@ -495,6 +481,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -502,11 +493,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "high",
         "cache": {
             "implicit": {
@@ -517,6 +503,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3.1-pro-preview-customtools": {
         "name": "Gemini 3.1 Pro Preview Custom Tools",
+        "status": "beta",
         "release_date": "2026-02-19",
         "last_updated": "2026-02-19",
         "open_weights": False,
@@ -532,6 +519,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -539,11 +531,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "high",
         "cache": {
             "implicit": True,
@@ -568,6 +555,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -575,12 +568,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "medium",
         "cache": {
             "implicit": True,
@@ -604,6 +591,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -611,12 +604,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "minimal",
         "cache": {
             "implicit": True,
@@ -625,6 +612,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3.5-live-translate-preview": {
         "name": "Gemini 3.5 Live Translate Preview",
+        "status": "beta",
         "release_date": "2026-06-09",
         "last_updated": "2026-06-09",
         "open_weights": False,
@@ -665,6 +653,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -672,12 +666,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "minimal",
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "medium",
         "cache": {
             "implicit": {
@@ -704,6 +692,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -733,6 +726,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -765,6 +763,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -772,11 +775,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-        "reasoning_effort_levels": [
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "medium",
         "cache": {
             "implicit": {
@@ -801,6 +799,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -810,11 +813,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "tool_choice": True,
         "mid_conversation_system_messages": True,
         "mid_conversation_tools": True,
-        "reasoning_effort_levels": [
-            "low",
-            "medium",
-            "high",
-        ],
         "reasoning_effort_default": "medium",
         "cache": {
             "implicit": {
@@ -839,6 +837,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -848,12 +852,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "tool_choice": True,
         "mid_conversation_system_messages": True,
         "mid_conversation_tools": True,
-        "reasoning_effort_levels": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-        ],
         "reasoning_effort_default": "high",
         "cache": {
             "implicit": {
@@ -878,6 +876,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -887,12 +891,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "tool_choice": True,
         "mid_conversation_system_messages": True,
         "mid_conversation_tools": True,
-        "reasoning_effort_levels": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-        ],
         "reasoning_effort_default": "high",
         "cache": {
             "implicit": {
@@ -902,7 +900,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-embedding-001": {
         "name": "Gemini Embedding 001",
-        "status": "deprecated",
         "release_date": "2025-07-14",
         "last_updated": "2025-07-14",
         "open_weights": False,
@@ -966,6 +963,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -997,6 +999,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -1007,6 +1015,43 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "cache": {
             "implicit": True,
             "explicit": True,
+        },
+    },
+    "gemini-helium": {
+        "name": "Gemini Helium",
+        "release_date": "2026-12-18",
+        "last_updated": "2026-12-18",
+        "open_weights": False,
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "text_inputs": True,
+        "image_inputs": True,
+        "audio_inputs": True,
+        "pdf_inputs": True,
+        "video_inputs": True,
+        "text_outputs": True,
+        "image_outputs": False,
+        "audio_outputs": False,
+        "video_outputs": False,
+        "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+        ],
+        "tool_calling": True,
+        "structured_output": True,
+        "attachment": True,
+        "temperature": True,
+        "image_url_inputs": True,
+        "image_tool_message": True,
+        "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
         },
     },
     "gemini-pro-latest": {
@@ -1026,6 +1071,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "audio_outputs": False,
         "video_outputs": False,
         "reasoning_output": True,
+        "reasoning_effort_levels": [
+            "low",
+            "medium",
+            "high",
+        ],
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
@@ -1092,6 +1142,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "lyria-3-clip-preview": {
         "name": "Lyria 3 Clip Preview",
+        "status": "beta",
         "release_date": "2026-03-25",
         "last_updated": "2026-03-25",
         "open_weights": False,
@@ -1118,6 +1169,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "lyria-3-pro-preview": {
         "name": "Lyria 3 Pro Preview",
+        "status": "beta",
         "release_date": "2026-03-25",
         "last_updated": "2026-03-25",
         "open_weights": False,
