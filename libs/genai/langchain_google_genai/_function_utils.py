@@ -61,6 +61,18 @@ _ALLOWED_SCHEMA_FIELDS = [
 ]
 _ALLOWED_SCHEMA_FIELDS_SET = set(_ALLOWED_SCHEMA_FIELDS)
 
+# JSON Schema value constraints in _ALLOWED_SCHEMA_FIELDS -> google.genai Schema fields.
+_CONSTRAINT_FIELDS = {
+    "format": "format",
+    "minimum": "minimum",
+    "maximum": "maximum",
+    "minLength": "min_length",
+    "maxLength": "max_length",
+    "pattern": "pattern",
+    "minItems": "min_items",
+    "maxItems": "max_items",
+}
+
 
 # Info: This is a FunctionDeclaration(=fc).
 _FunctionDeclarationLike = (
@@ -211,6 +223,11 @@ def _dict_to_genai_schema(
             schema_dict["enum"] = formatted_schema["enum"]
         if "nullable" in formatted_schema:
             schema_dict["nullable"] = formatted_schema["nullable"]
+        # Keep the value constraints that pass _ALLOWED_SCHEMA_FIELDS; Schema
+        # supports all of them, so dropping them here loses them silently.
+        for json_key, schema_key in _CONSTRAINT_FIELDS.items():
+            if formatted_schema.get(json_key) is not None:
+                schema_dict[schema_key] = formatted_schema[json_key]
         if "anyOf" in formatted_schema:
             # Convert anyOf list to list of Schema objects
             any_of_schemas = []
@@ -854,6 +871,9 @@ def _get_properties_from_schema(schema: dict) -> dict[str, Any]:
         if k == "title" and "description" not in properties_item:
             properties_item["description"] = k + " is " + str(v)
 
+        if "anyOf" not in properties_item and isinstance(v, dict):
+            _copy_constraints(v, properties_item)
+
         properties[k] = properties_item
 
     return properties
@@ -863,6 +883,17 @@ def _get_items_from_schema_any(schema: Any) -> dict[str, Any]:
     if isinstance(schema, (dict, list, str)):
         return _get_items_from_schema(schema)
     return {}
+
+
+def _copy_constraints(source: dict[str, Any], target: dict[str, Any]) -> None:
+    """Copy the value constraints listed in `_CONSTRAINT_FIELDS` from `source`.
+
+    The property and items builders rebuild each schema from a few known keys, so
+    without this, constraints such as `minLength` or `pattern` never reach Gemini.
+    """
+    for json_key in _CONSTRAINT_FIELDS:
+        if source.get(json_key) is not None:
+            target[json_key] = source[json_key]
 
 
 def _get_items_from_schema(schema: dict | list | str) -> dict[str, Any]:
@@ -886,6 +917,7 @@ def _get_items_from_schema(schema: dict | list | str) -> dict[str, Any]:
             items["required"] = schema["required"]
         if "enum" in schema:
             items["enum"] = schema["enum"]
+        _copy_constraints(schema, items)
     elif schema:
         # str
         items["type"] = _get_type_from_schema({"type": schema})
