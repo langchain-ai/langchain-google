@@ -1788,3 +1788,51 @@ def test_tool_with_union_int_float() -> None:
         assert b_property.get("type") is None, (
             "When 'any_of' is present, 'type' field must NOT be set."
         )
+
+
+def test_dict_tool_keeps_value_constraints() -> None:
+    """Value constraints allowed by `_ALLOWED_SCHEMA_FIELDS` must reach the Schema."""
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "search",
+            "description": "Search",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 50,
+                        "pattern": "^[a-z]+$",
+                    },
+                    "email": {"type": "string", "format": "email"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string", "pattern": "^#"},
+                        "minItems": 1,
+                        "maxItems": 5,
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    }
+    genai_tools = convert_to_genai_function_declarations([tool])
+    function_declarations = genai_tools[0].function_declarations
+    assert function_declarations
+    parameters = function_declarations[0].parameters
+    assert parameters
+    assert parameters.properties
+    props = parameters.properties
+    assert props["query"].min_length == 2
+    assert props["query"].max_length == 50
+    assert props["query"].pattern == "^[a-z]+$"
+    assert props["email"].format == "email"
+    assert props["limit"].minimum == 1
+    assert props["limit"].maximum == 100
+    assert props["tags"].min_items == 1
+    assert props["tags"].max_items == 5
+    assert props["tags"].items
+    assert props["tags"].items.pattern == "^#"
