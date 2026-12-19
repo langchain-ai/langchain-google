@@ -26,9 +26,10 @@ from langchain_google_vertexai._utils import get_client_info
 def _get_client_options(
     api_endpoint: str | None,
     cert_source: Callable[[], tuple[bytes, bytes]] | None,
+    api_key: str | None = None,
 ) -> ClientOptions:
     """Return a shared `ClientOptions` object for each unique configuration."""
-    client_options = ClientOptions(api_endpoint=api_endpoint)
+    client_options = ClientOptions(api_endpoint=api_endpoint, api_key=api_key)
     if cert_source:
         client_options.client_cert_source = cert_source
     return client_options
