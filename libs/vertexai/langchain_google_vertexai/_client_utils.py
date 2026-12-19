@@ -18,8 +18,46 @@ from google.cloud.aiplatform_v1beta1.services.prediction_service import (
 from google.cloud.aiplatform_v1beta1.services.prediction_service import (
     PredictionServiceClient as v1beta1PredictionServiceClient,
 )
+from langchain_core.utils._gateway import (
+    _resolve_gateway_base_url,
+    _resolve_gateway_config,
+    _same_origin,
+)
 
 from langchain_google_vertexai._utils import get_client_info
+
+
+def _resolve_langsmith_gateway(values: dict[str, Any]) -> tuple[str, str] | None:
+    """Resolve the Vertex gateway endpoint and key unless Google auth wins."""
+    if values.get("credentials") is not None:
+        return None
+    gateway_url = _resolve_gateway_base_url("vertex")
+    if gateway_url is None:
+        return None
+    config = _resolve_gateway_config(
+        base_url=values.get("api_endpoint") or values.get("base_url"),
+        api_key=None,
+        provider_path="vertex",
+        api_key_env="GOOGLE_API_KEY",
+    )
+    if config.api_key is None and config.base_url_from_gateway:
+        msg = (
+            "LANGSMITH_GATEWAY is set but no gateway API key was found. Set "
+            "LANGSMITH_GATEWAY_API_KEY, LANGSMITH_API_KEY, or GOOGLE_API_KEY."
+        )
+        raise ValueError(msg)
+    if config.base_url is None or config.api_key is None:
+        return None
+    if not config.base_url_from_gateway and not _same_origin(
+        gateway_url, config.base_url
+    ):
+        return None
+    if values.get("client") is not None or values.get("async_client") is not None:
+        msg = (
+            "The LangSmith gateway cannot be used with a custom client or async_client."
+        )
+        raise ValueError(msg)
+    return config.base_url, config.api_key.get_secret_value()
 
 
 @lru_cache

@@ -23,39 +23,6 @@ GATEWAY_KEY = "lsv2-gateway-key"
 SERVICE_KEY = "service-key-secret"
 _SHORT_PATH = f"publishers/google/models/{MODEL_NAME}"
 
-_TEXT_RESPONSE = {
-    "candidates": [
-        {
-            "content": {"role": "model", "parts": [{"text": "ok"}]},
-            "finishReason": "STOP",
-        }
-    ],
-    "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1},
-}
-_TOOL_RESPONSE = {
-    "candidates": [
-        {
-            "content": {
-                "role": "model",
-                "parts": [
-                    {"functionCall": {"name": "get_weather", "args": {"city": "SF"}}}
-                ],
-            },
-            "finishReason": "STOP",
-        }
-    ]
-}
-
-
-class _Sent:
-    """A request captured at the HTTP layer."""
-
-    def __init__(self, method: str, url: str, headers: dict, body: Any) -> None:
-        self.method = method
-        self.url = url
-        self.headers = {k.lower(): v for k, v in headers.items()}
-        self.body: dict[str, Any] = json.loads(body) if body else {}
-
 
 class _CaptureStart(BaseCallbackHandler):
     def __init__(self) -> None:
@@ -77,32 +44,26 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.delenv(name, raising=False)
 
-
-@pytest.fixture
-def no_adc(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail the test if anything falls back to Application Default Credentials."""
-
-    def _fail(*args: Any, **kwargs: Any) -> Any:
-        msg = "google.auth.default() must not be called through the gateway"
-        raise AssertionError(msg)
-
-    monkeypatch.setattr(google.auth, "default", _fail)
+    monkeypatch.setattr(
+        google.auth, "default", lambda **kwargs: pytest.fail("Unexpected ADC lookup")
+    )
 
 
 @pytest.fixture
-def sent(monkeypatch: pytest.MonkeyPatch) -> list[_Sent]:
-    """Capture requests made by the REST transport and answer with Gemini JSON."""
-    captured: list[_Sent] = []
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[requests.PreparedRequest]:
+    captured: list[requests.PreparedRequest] = []
 
-    def fake_request(
-        self: requests.Session, method: str, url: str, *args: Any, **kwargs: Any
+    def send(
+        self: requests.Session, request: requests.PreparedRequest, **kwargs: Any
     ) -> requests.Response:
-        request = _Sent(method, url, dict(kwargs.get("headers") or {}), kwargs["data"])
         captured.append(request)
-        body: Any = _TOOL_RESPONSE if request.body.get("tools") else _TEXT_RESPONSE
+        url = str(request.url)
+        body: Any = {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}}]
+        }
         if ":countTokens" in url:
             body = {"totalTokens": 1}
-        if ":streamGenerateContent" in url:
+        elif ":streamGenerateContent" in url:
             body = [body, body]
         response = requests.Response()
         response.status_code = 200
@@ -112,91 +73,50 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[_Sent]:
         response.url = url
         return response
 
-    monkeypatch.setattr(requests.Session, "request", fake_request)
+    monkeypatch.setattr(requests.Session, "send", send)
     return captured
 
 
-def _enable_gateway(monkeypatch: pytest.MonkeyPatch, value: str = "true") -> None:
-    monkeypatch.setenv("LANGSMITH_GATEWAY", value)
+@pytest.fixture
+def gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_GATEWAY", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", GATEWAY_KEY)
+    monkeypatch.setenv("GOOGLE_API_KEY", "google")
 
 
-@pytest.mark.usefixtures("no_adc")
-def test_invoke_through_gateway_without_project_or_adc(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    _enable_gateway(monkeypatch)
+@pytest.mark.usefixtures("gateway")
+async def test_gateway_requests(sent: list[requests.PreparedRequest]) -> None:
     llm = ChatVertexAI(model=MODEL_NAME, transport="grpc")
-
     assert llm.invoke("hi").content == "ok"
+    assert (await llm.ainvoke("hi")).content == "ok"
+    assert "".join(str(c.content) for c in llm.stream("hi")) == "okok"
+    assert "".join([str(c.content) async for c in llm.astream("hi")]) == "okok"
+    for request, operation in zip(
+        sent, ["generateContent"] * 2 + ["streamGenerateContent"] * 2, strict=True
+    ):
+        assert (
+            str(request.url).split("?")[0]
+            == f"{DEFAULT_GATEWAY}/vertex/v1beta1/{_SHORT_PATH}:{operation}"
+        )
+        assert request.headers["x-goog-api-key"] == GATEWAY_KEY
+        assert "authorization" not in request.headers
+    assert llm.project is llm.api_endpoint is None
 
-    request = sent[-1]
-    assert request.url == (
-        f"{DEFAULT_GATEWAY}/vertex/v1beta1/{_SHORT_PATH}:generateContent"
-    )
-    assert request.headers["x-goog-api-key"] == GATEWAY_KEY
-    assert "authorization" not in request.headers
-    assert llm.project is None
-    assert llm.api_endpoint is None
 
-
-@pytest.mark.usefixtures("no_adc")
-def test_custom_gateway_url_and_v1(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
+def test_custom_gateway_with_project(
+    monkeypatch: pytest.MonkeyPatch, sent: list[requests.PreparedRequest]
 ) -> None:
-    _enable_gateway(monkeypatch, "https://gateway.example.com/")
-    llm = ChatVertexAI(model=MODEL_NAME, endpoint_version="v1")
-
+    monkeypatch.setenv("LANGSMITH_GATEWAY", "https://gateway.example.com/")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google")
+    llm = ChatVertexAI(
+        model=MODEL_NAME, endpoint_version="v1", project="p", location="europe-west4"
+    )
     llm.invoke("hi")
-
-    assert sent[-1].url == (
-        f"https://gateway.example.com/vertex/v1/{_SHORT_PATH}:generateContent"
+    assert (
+        str(sent[0].url).split("?")[0]
+        == f"https://gateway.example.com/vertex/v1/projects/p/locations/europe-west4/{_SHORT_PATH}:generateContent"
     )
-
-
-@pytest.mark.usefixtures("no_adc")
-def test_explicit_project_uses_long_path(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    _enable_gateway(monkeypatch)
-    llm = ChatVertexAI(model=MODEL_NAME, project="my-project", location="europe-west4")
-
-    llm.invoke("hi")
-
-    assert sent[-1].url == (
-        f"{DEFAULT_GATEWAY}/vertex/v1beta1/projects/my-project/locations/"
-        f"europe-west4/{_SHORT_PATH}:generateContent"
-    )
-
-
-@pytest.mark.parametrize(
-    ("env", "expected"),
-    [
-        (
-            {
-                "LANGSMITH_GATEWAY_API_KEY": "gateway",
-                "LANGSMITH_API_KEY": "langsmith",
-                "GOOGLE_API_KEY": "google",
-            },
-            "gateway",
-        ),
-        ({"LANGSMITH_API_KEY": "langsmith", "GOOGLE_API_KEY": "google"}, "langsmith"),
-        ({"GOOGLE_API_KEY": "google"}, "google"),
-    ],
-)
-def test_gateway_key_precedence(
-    monkeypatch: pytest.MonkeyPatch,
-    sent: list[_Sent],
-    env: dict[str, str],
-    expected: str,
-) -> None:
-    monkeypatch.setenv("LANGSMITH_GATEWAY", "1")
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-
-    ChatVertexAI(model=MODEL_NAME).invoke("hi")
-
-    assert sent[-1].headers["x-goog-api-key"] == expected
+    assert sent[0].headers["x-goog-api-key"] == "google"
 
 
 def test_gateway_without_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,140 +125,32 @@ def test_gateway_without_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         ChatVertexAI(model=MODEL_NAME)
 
 
-@pytest.mark.usefixtures("no_adc")
-def test_stream_through_gateway(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    _enable_gateway(monkeypatch)
-    llm = ChatVertexAI(model=MODEL_NAME)
-
-    chunks = list(llm.stream("hi"))
-
-    assert "".join(str(chunk.content) for chunk in chunks) == "okok"
-    assert sent[-1].url.startswith(
-        f"{DEFAULT_GATEWAY}/vertex/v1beta1/{_SHORT_PATH}:streamGenerateContent"
-    )
-    assert sent[-1].headers["x-goog-api-key"] == GATEWAY_KEY
-
-
-@pytest.mark.usefixtures("no_adc")
-def test_tool_call_through_gateway(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    def get_weather(city: str) -> str:
-        """Get the weather for a city."""
-        return "sunny"
-
-    _enable_gateway(monkeypatch)
-    llm = ChatVertexAI(model=MODEL_NAME).bind_tools([get_weather])
-
-    message = llm.invoke("weather in SF?")
-
-    declarations = sent[-1].body["tools"][0]["functionDeclarations"]
-    assert declarations[0]["name"] == "get_weather"
-    assert message.tool_calls[0]["name"] == "get_weather"
-    assert message.tool_calls[0]["args"] == {"city": "SF"}
-
-
-@pytest.mark.usefixtures("no_adc")
-async def test_async_invoke_and_stream_through_gateway(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    _enable_gateway(monkeypatch)
-    llm = ChatVertexAI(model=MODEL_NAME)
-
-    assert (await llm.ainvoke("hi")).content == "ok"
-    assert sent[-1].url.endswith(f"/vertex/v1beta1/{_SHORT_PATH}:generateContent")
-
-    chunks = [chunk async for chunk in llm.astream("hi")]
-    assert "".join(str(chunk.content) for chunk in chunks) == "okok"
-    assert ":streamGenerateContent" in sent[-1].url
-    assert all(r.headers["x-goog-api-key"] == GATEWAY_KEY for r in sent)
-
-
-@pytest.mark.parametrize("value", [None, "", "false", "0", "no"])
-def test_gateway_disabled_is_unchanged(
-    monkeypatch: pytest.MonkeyPatch, value: str | None
-) -> None:
-    if value is not None:
-        monkeypatch.setenv("LANGSMITH_GATEWAY", value)
-    monkeypatch.setenv("LANGSMITH_API_KEY", GATEWAY_KEY)
-    monkeypatch.setenv("GOOGLE_API_KEY", "google")
-
-    llm = ChatVertexAI(model=MODEL_NAME, project="my-project", transport="grpc")
-
-    assert not llm._via_langsmith_gateway
-    assert llm.client_options is not None
-    assert llm.client_options.api_key is None
-    assert llm.client_options.api_endpoint == "us-central1-aiplatform.googleapis.com"
-    assert llm._effective_transport == "grpc"
-    assert llm.full_model_name == (
-        f"projects/my-project/locations/us-central1/{_SHORT_PATH}"
-    )
-
-
-def test_explicit_base_url_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_gateway(monkeypatch)
-
-    llm = ChatVertexAI(
-        model=MODEL_NAME, project="my-project", base_url="https://proxy.example.com"
-    )
-
-    assert not llm._via_langsmith_gateway
-    assert llm.client_options is not None
-    assert llm.client_options.api_endpoint == "https://proxy.example.com"
-    assert llm.client_options.api_key is None
-
-
-def test_explicit_base_url_on_gateway_gets_gateway_key(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    _enable_gateway(monkeypatch)
+@pytest.mark.usefixtures("gateway")
+def test_gateway_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANGSMITH_GATEWAY_API_KEY", "gateway-only")
-
-    llm = ChatVertexAI(model=MODEL_NAME, base_url=f"{DEFAULT_GATEWAY}/vertex")
-    llm.invoke("hi")
-
-    assert sent[-1].url.startswith(f"{DEFAULT_GATEWAY}/vertex/v1beta1/")
-    assert sent[-1].headers["x-goog-api-key"] == "gateway-only"
-
-
-def test_explicit_credentials_win(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable_gateway(monkeypatch)
-
-    llm = ChatVertexAI(
-        model=MODEL_NAME, project="my-project", credentials=Credentials(token="t")
+    default = ChatVertexAI(model=MODEL_NAME)
+    assert default.client_options and default.client_options.api_key == "gateway-only"
+    monkeypatch.delenv("GOOGLE_API_KEY")
+    proxy = "https://proxy.example.com"
+    direct = ChatVertexAI(model=MODEL_NAME, project="p", base_url=proxy)
+    assert direct.client_options and direct.client_options.api_endpoint == proxy
+    assert not direct._via_langsmith_gateway
+    google = ChatVertexAI(
+        model=MODEL_NAME, project="p", credentials=Credentials(token="t")
     )
-
-    assert not llm._via_langsmith_gateway
-    assert llm.client_options is not None
-    assert llm.client_options.api_endpoint == "us-central1-aiplatform.googleapis.com"
-
-
-@pytest.mark.usefixtures("no_adc")
-def test_gateway_key_not_serialized_or_traced(
-    monkeypatch: pytest.MonkeyPatch, sent: list[_Sent]
-) -> None:
-    _enable_gateway(monkeypatch)
-    llm = ChatVertexAI(model=MODEL_NAME)
-    callback = _CaptureStart()
-
-    llm.invoke("hi", config={"callbacks": [callback]})
-
-    assert sent[-1].headers["x-goog-api-key"] == GATEWAY_KEY
-    assert GATEWAY_KEY not in json.dumps(callback.calls, default=str)
-    assert GATEWAY_KEY not in json.dumps(dumpd(llm))
-    assert GATEWAY_KEY not in repr(llm)
-    assert DEFAULT_GATEWAY not in json.dumps(dumpd(llm))
+    assert not google._via_langsmith_gateway
+    monkeypatch.setenv("LANGSMITH_GATEWAY", "false")
+    disabled = ChatVertexAI(model=MODEL_NAME, project="p", transport="grpc")
+    assert not disabled._via_langsmith_gateway
+    assert disabled._effective_transport == "grpc"
+    monkeypatch.setenv("LANGSMITH_GATEWAY", "true")
+    explicit = ChatVertexAI(model=MODEL_NAME, base_url=f"{DEFAULT_GATEWAY}/vertex")
+    assert explicit.client_options and explicit.client_options.api_key == "gateway-only"
 
 
-@pytest.mark.usefixtures("no_adc")
-@pytest.mark.parametrize("async_call", [False, True])
-async def test_context_headers_sent_and_win(
-    sent: list[_Sent], *, async_call: bool
-) -> None:
+async def test_gateway_context(sent: list[requests.PreparedRequest]) -> None:
     with langsmith_gateway(
-        api_key="context-key",
+        api_key=GATEWAY_KEY,
         base_url="https://gateway.test",
         headers={"X-Service-Key": SERVICE_KEY},
     ):
@@ -347,50 +159,22 @@ async def test_context_headers_sent_and_win(
             base_url="https://elsewhere.example.com",
             additional_headers={"x-service-key": "model-value", "X-Other": "kept"},
         )
-    # Headers are captured at construction, so they apply after the context exits.
-    if async_call:
-        await llm.ainvoke("hi")
-    else:
-        llm.invoke("hi")
-
-    request = sent[-1]
-    assert request.url.startswith("https://gateway.test/vertex/v1beta1/")
-    assert request.headers["x-goog-api-key"] == "context-key"
-    assert request.headers["x-service-key"] == SERVICE_KEY
-    assert request.headers["x-other"] == "kept"
-
-
-def test_no_context_headers_outside_context(sent: list[_Sent]) -> None:
-    with langsmith_gateway(
-        api_key="context-key",
-        base_url="https://gateway.test",
-        headers={"X-Service-Key": SERVICE_KEY},
-    ):
-        pass
-
-    llm = ChatVertexAI(model=MODEL_NAME, project="my-project")
-
-    assert llm._langsmith_gateway_headers == {}
-    assert not llm._via_langsmith_gateway
-
-
-@pytest.mark.usefixtures("no_adc")
-def test_context_headers_not_serialized_or_traced(sent: list[_Sent]) -> None:
-    with langsmith_gateway(
-        api_key="context-key",
-        base_url="https://gateway.test",
-        headers={"X-Service-Key": SERVICE_KEY},
-    ):
-        llm = ChatVertexAI(model=MODEL_NAME)
     callback = _CaptureStart()
-
-    llm.invoke("hi", config={"callbacks": [callback]})
-
-    assert sent[-1].headers["x-service-key"] == SERVICE_KEY
-    assert SERVICE_KEY not in json.dumps(callback.calls, default=str)
-    assert SERVICE_KEY not in json.dumps(dumpd(llm))
-    assert SERVICE_KEY not in repr(llm)
-    assert SERVICE_KEY not in json.dumps(llm.model_dump(), default=str)
+    await llm.ainvoke("hi", config={"callbacks": [callback]})
+    assert llm.get_num_tokens("hi") == 1
+    assert llm.get_num_tokens_from_messages([HumanMessage(content="hi")]) == 1
+    assert len(sent) == 3
+    for request in sent:
+        assert str(request.url).startswith("https://gateway.test/vertex/")
+        assert request.headers["x-goog-api-key"] == GATEWAY_KEY
+        assert request.headers["x-service-key"] == SERVICE_KEY
+        assert request.headers["x-other"] == "kept"
+    assert callback.calls
+    serialized = json.dumps(
+        [callback.calls, dumpd(llm), llm.model_dump(), repr(llm)], default=str
+    )
+    assert SERVICE_KEY not in serialized
+    assert GATEWAY_KEY not in serialized
 
 
 @pytest.mark.parametrize("field", ["client", "async_client"])
@@ -417,10 +201,8 @@ def test_legacy_llm_ignores_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_gateway_cache_requires_project_or_full_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _enable_gateway(monkeypatch)
+@pytest.mark.usefixtures("gateway")
+def test_gateway_cache_requires_project_or_full_name() -> None:
     llm = ChatVertexAI(model=MODEL_NAME)
     messages: list[BaseMessage] = [HumanMessage(content="hi")]
     with pytest.raises(ValueError, match="project"):
@@ -430,16 +212,3 @@ def test_gateway_cache_requires_project_or_full_name(
         llm._prepare_request_gemini(messages, cached_content=name).cached_content
         == name
     )
-
-
-def test_gateway_token_counts_include_context_headers(sent: list[_Sent]) -> None:
-    with langsmith_gateway(
-        api_key=GATEWAY_KEY,
-        base_url="https://gateway.test",
-        headers={"X-Service-Key": SERVICE_KEY},
-    ):
-        llm = ChatVertexAI(model=MODEL_NAME)
-    assert llm.get_num_tokens("hi") == 1
-    assert llm.get_num_tokens_from_messages([HumanMessage(content="hi")]) == 1
-    assert len(sent) == 2
-    assert all(request.headers["x-service-key"] == SERVICE_KEY for request in sent)

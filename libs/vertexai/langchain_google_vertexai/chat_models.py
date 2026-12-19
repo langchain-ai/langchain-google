@@ -78,7 +78,7 @@ from langchain_core.utils.function_calling import (
     convert_to_openai_tool,
 )
 from langchain_core.utils.pydantic import is_basemodel_subclass
-from langchain_core.utils._gateway import _gateway_headers
+from langchain_core.utils._gateway import _gateway_headers, _with_gateway_headers
 from langchain_core.utils.utils import _build_model_kwargs
 from vertexai.generative_models import (
     Candidate as VertexCandidate,
@@ -128,7 +128,6 @@ from google.cloud.aiplatform_v1beta1.types import (
 from langchain_google_vertexai.data._profiles import _PROFILES
 from langchain_google_vertexai._base import _VertexAICommon
 from langchain_google_vertexai._compat import _convert_from_v1_to_vertex
-from langchain_google_vertexai._gateway import _merge_gateway_metadata
 from langchain_google_vertexai._image_utils import (
     ImageBytesLoader,
     image_bytes_to_b64_string,
@@ -2027,9 +2026,12 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
 
     @property
     def _request_metadata(self) -> Sequence[tuple[str, str]]:
-        return _merge_gateway_metadata(
-            self.default_metadata, self._langsmith_gateway_headers
+        if not self._langsmith_gateway_headers:
+            return self.default_metadata
+        headers = _with_gateway_headers(
+            dict(self.default_metadata), self._langsmith_gateway_headers
         )
+        return tuple((headers or {}).items())
 
     @model_validator(mode="after")
     def _set_model_profile(self) -> Self:
@@ -2485,7 +2487,7 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             request=self._prepare_request_gemini(
                 messages=messages, stop=stop, **kwargs
             ),
-            metadata=self._request_metadata,
+            metadata=self.default_metadata,
             timeout=timeout,
             **kwargs,
         )
@@ -2700,7 +2702,7 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             run_manager=run_manager,
             wait_exponential_kwargs=self.wait_exponential_kwargs,
             request=request,
-            metadata=self._request_metadata,
+            metadata=self.default_metadata,
             timeout=timeout,
             **kwargs,
         )

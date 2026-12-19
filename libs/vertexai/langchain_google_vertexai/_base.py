@@ -47,8 +47,8 @@ from langchain_google_vertexai._client_utils import (
     _get_async_prediction_client,
     _get_client_options,
     _get_prediction_client,
+    _resolve_langsmith_gateway,
 )
-from langchain_google_vertexai._gateway import _resolve_langsmith_gateway
 from langchain_google_vertexai._utils import (
     get_client_info,
     get_user_agent,
@@ -154,9 +154,10 @@ class _VertexAIBase(BaseModel):
             if cls._supports_langsmith_gateway
             else None
         )
+        api_key = None
         api_endpoint: str | None
         if gateway is not None:
-            api_endpoint = gateway.base_url
+            api_endpoint, api_key = gateway
         elif values.get("api_endpoint") or values.get("base_url"):
             api_endpoint = values.get("api_endpoint", values.get("base_url"))
         else:
@@ -168,7 +169,7 @@ class _VertexAIBase(BaseModel):
         values["client_options"] = _get_client_options(
             api_endpoint=api_endpoint,
             cert_source=values.get("client_cert_source"),
-            api_key=gateway.api_key if gateway is not None else None,
+            api_key=api_key,
         )
         additional_headers = values.get("additional_headers") or {}
         values["default_metadata"] = tuple(additional_headers.items())
@@ -186,11 +187,7 @@ class _VertexAIBase(BaseModel):
     @property
     def _via_langsmith_gateway(self) -> bool:
         """Whether requests go to the LangSmith gateway instead of Google."""
-        # Only the gateway sets an API key on `client_options`.
-        return (
-            self.client_options is not None
-            and getattr(self.client_options, "api_key", None) is not None
-        )
+        return getattr(self.client_options, "api_key", None) is not None
 
     @property
     def _effective_transport(self) -> str | None:
