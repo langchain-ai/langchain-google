@@ -21,7 +21,7 @@ from langchain_google_vertexai.model_garden import (
 from tests.integration_tests.conftest import _get_text_content
 
 _ANTHROPIC_LOCATION = "us-east5"
-_ANTHROPIC_CLAUDE_MODEL_NAME = "claude-sonnet-4-5@20250929"
+_ANTHROPIC_CLAUDE_MODEL_NAME = "claude-sonnet-4-6"
 
 
 @pytest.mark.extended
@@ -146,7 +146,7 @@ def test_anthropic_stream() -> None:
 @pytest.mark.extended
 def test_anthropic_thinking_stream() -> None:
     project = os.environ["PROJECT_ID"]
-    location = "us-east5"
+    location = _ANTHROPIC_LOCATION
     model = ChatAnthropicVertex(
         project=project,
         location=location,
@@ -162,7 +162,7 @@ def test_anthropic_thinking_stream() -> None:
         "Hello, could you recommend a good movie for me to watch this evening, please?"
     )
     message = HumanMessage(content=question)
-    sync_response = model.stream([message], model="claude-sonnet-4-5@20250929")
+    sync_response = model.stream([message], model=_ANTHROPIC_CLAUDE_MODEL_NAME)
     for chunk in sync_response:
         assert isinstance(chunk, AIMessageChunk)
 

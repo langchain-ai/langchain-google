@@ -23,6 +23,7 @@ from tests.integration_tests.conftest import _get_text_content
 # backoff isn't enough to recover. xfail with `strict=False` so we still
 # get an XPASS signal when quota is available, without blocking unrelated PRs.
 _QUOTA_EXHAUSTED_MODELS = frozenset({"meta/llama-4-maverick-17b-128e-instruct-maas"})
+_RETIRED_MODELS = frozenset({"meta/llama-3.3-70b-instruct-maas"})
 
 
 def _model_param(model_name: str) -> Any:
@@ -40,7 +41,9 @@ def _model_param(model_name: str) -> Any:
     return model_name
 
 
-model_names = [_model_param(m) for m in _LLAMA_MODELS + _MISTRAL_MODELS]
+model_names = [
+    _model_param(m) for m in _LLAMA_MODELS + _MISTRAL_MODELS if m not in _RETIRED_MODELS
+]
 # Fix tool support for new Mistral and Llama models
 model_names_with_tools_support = [
     "mistral-medium-3",
