@@ -13,7 +13,7 @@ pytestmark = [
     pytest.mark.flaky(retries=3, delay=1),
 ]
 
-MODEL_NAME = "gemini-3.5-flash"
+MODEL_NAME = "gemini-4-hydrogen"
 
 
 class SimpleResponse(BaseModel):

@@ -7,7 +7,7 @@ import logging
 import os
 import warnings
 import weakref
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, cast
 from unittest.mock import ANY, AsyncMock, Mock, patch
@@ -47,6 +47,7 @@ from langchain_core.exceptions import (
     ModelNotFoundError,
     ModelPermissionDeniedError,
     ModelRateLimitError,
+    OutputParserException,
 )
 from langchain_core.load import dumps, loads
 from langchain_core.messages import (
@@ -65,6 +66,7 @@ from langchain_core.messages.block_translators.google_genai import (
 )
 from langchain_core.messages.tool import tool_call as create_tool_call
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
 from pydantic import BaseModel, Field, SecretStr
 from pydantic_core._pydantic_core import ValidationError
 
@@ -93,6 +95,7 @@ from langchain_google_genai.chat_models import (
     _handle_server_error,
     _is_gemini_3_or_later,
     _is_gemini_25_model,
+    _is_rerouted_gemini_25_model,
     _merge_http_options,
     _parse_chat_history,
     _parse_response_candidate,
@@ -579,9 +582,13 @@ def test_parse_history() -> None:
     [
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
     ],
 )
 def test_fixed_sampling_models_reject_model_prefill(model: str) -> None:
@@ -1672,7 +1679,7 @@ def test_temperature_default_by_model_version() -> None:
     assert llm_gemini_4.temperature is None
 
     llm_gemini_2_5 = ChatGoogleGenerativeAI(
-        model="gemini-2.5-flash",
+        model="gemini-2.5-flash-lite",
         google_api_key=SecretStr(FAKE_API_KEY),
     )
     assert llm_gemini_2_5.temperature == 0.7
@@ -6219,6 +6226,8 @@ def test_thinking_budget_and_include_thoughts_with_structured_output() -> None:
         ("models/gemini-3.6-flash", True),
         ("publishers/google/models/gemini-3.5-flash-lite-001", True),
         ("GEMINI-3.6-FLASH", True),
+        ("gemini-3.7-flash", True),
+        ("gemini-3.8-flash", True),
         ("gemini-4-carbon", True),
         ("gemini-4-hydrogen", True),
         ("gemini-4-neon", True),
@@ -6259,6 +6268,229 @@ def test_is_gemini_25_model() -> None:
     assert _is_gemini_25_model("gemini-pro-latest") is False
     assert _is_gemini_25_model("") is False
     assert _is_gemini_25_model(None) is False  # type: ignore
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.5-pro", True),
+        ("GEMINI-2.5-FLASH", True),
+        ("gemini-2.5-flash-lite", False),
+        ("gemini-2.5-flash-image", False),
+        ("gemini-2.5-flash-preview-tts", False),
+        ("gemini-3.5-flash-lite", False),
+        ("gemini-2.0-flash", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_rerouted_gemini_25_model(model: str | None, expected: bool) -> None:
+    assert _is_rerouted_gemini_25_model(model) is expected
+
+
+def _unsigned_tool_call_history() -> list[BaseMessage]:
+    return [
+        HumanMessage(content="What's the weather in SF?"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_weather",
+                    "args": {"city": "SF"},
+                    "id": "call_1",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        ToolMessage(content="sunny, 70F", tool_call_id="call_1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("model", "expects_signature"),
+    [
+        ("gemini-2.5-flash", True),
+        ("gemini-2.5-pro", True),
+        ("models/gemini-2.5-flash", True),
+        ("gemini-3.5-flash-lite", True),
+        ("gemini-2.5-flash-lite", False),
+        ("gemini-2.0-flash", False),
+    ],
+)
+def test_parse_chat_history_injects_signature_for_rerouted_models(
+    model: str, expects_signature: bool
+) -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model=model
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert len(function_call_parts) == 1
+    assert bool(function_call_parts[0].thought_signature) is expects_signature
+
+
+def test_thinking_budget_zero_omitted_for_gemini_25_flash() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        assert llm._build_thinking_config() is None
+
+
+def test_thinking_budget_zero_omitted_keeps_include_thoughts() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+        include_thoughts=True,
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget is None
+    assert config.include_thoughts is True
+
+
+@pytest.mark.parametrize(
+    ("model", "budget"),
+    [
+        ("gemini-2.5-flash-lite", 0),
+        ("gemini-2.5-pro", 0),
+        ("gemini-2.5-flash", 1024),
+    ],
+)
+def test_thinking_budget_kept_for_other_models(model: str, budget: int) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=budget,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget == budget
+
+
+def test_parse_chat_history_skips_rerouted_signature_on_vertex() -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model="gemini-2.5-flash", use_vertexai=True
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert not function_call_parts[0].thought_signature
+
+
+def test_parse_chat_history_keeps_gemini_3_signature_on_vertex() -> None:
+    _, formatted_messages = _parse_chat_history(
+        _unsigned_tool_call_history(), model="gemini-3.8-flash", use_vertexai=True
+    )
+    function_call_parts = [
+        part
+        for content in formatted_messages
+        for part in (content.parts or [])
+        if part.function_call is not None
+    ]
+    assert function_call_parts[0].thought_signature
+
+
+def test_thinking_budget_zero_kept_on_vertex() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        vertexai=True,
+        project="test-project",
+        thinking_budget=0,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget == 0
+
+
+def test_thinking_budget_zero_omitted_from_thinking_config_dict() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinking_budget": 0, "include_thoughts": False},
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        config = llm._build_thinking_config()
+    assert config is not None
+    assert config.thinking_budget is None
+    assert config.include_thoughts is False
+
+
+def test_thinking_budget_zero_with_call_time_thinking_level() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_budget=0,
+    )
+    with pytest.warns(UserWarning):
+        config = llm._build_thinking_config(thinking_level="low")
+    assert config is not None
+    assert config.thinking_level == ThinkingLevel.LOW
+    assert config.thinking_budget is None
+
+
+def test_thinking_budget_zero_omitted_from_call_kwargs() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash", google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    with pytest.warns(UserWarning, match="thinking_budget=0 will be ignored"):
+        assert llm._build_thinking_config(thinking_budget=0) is None
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
+def test_rerouted_gemini_25_defaults_temperature_to_none(model: str) -> None:
+    llm = ChatGoogleGenerativeAI(model=model, google_api_key=SecretStr(FAKE_API_KEY))
+    assert llm.temperature is None
+
+
+@pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-2.5-pro"])
+def test_rerouted_gemini_25_on_vertex_keeps_prefill_and_sampling(model: str) -> None:
+    llm = ChatGoogleGenerativeAI(
+        model=model,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        vertexai=True,
+        project="test-project",
+        top_k=10,
+    )
+    assert llm.temperature == 0.7
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request(
+            [HumanMessage(content="Complete this"), AIMessage(content="Once upon")]
+        )
+    request_config = request["config"].model_dump(exclude_unset=True)
+    assert request_config["temperature"] == 0.7
+    assert request_config["top_k"] == 10
+
+
+def test_gemini_25_flash_lite_keeps_prefill_and_sampling() -> None:
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-lite", google_api_key=SecretStr(FAKE_API_KEY)
+    )
+    assert llm.temperature == 0.7
+    request = llm._prepare_request(
+        [HumanMessage(content="Complete this"), AIMessage(content="Once upon")]
+    )
+    assert request["config"].model_dump(exclude_unset=True)["temperature"] == 0.7
 
 
 def test_per_part_media_resolution_warning_gemini_25() -> None:
@@ -6926,9 +7158,13 @@ def test_generation_config_constructor_defaults_are_preserved() -> None:
     [
         "gemini-3.5-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemini-4-neon",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
     ],
 )
 @pytest.mark.parametrize(
@@ -8746,9 +8982,16 @@ def _stream_llm(parts_per_chunk: list[list[Part]]) -> AIMessageChunk:
     assert llm.client is not None
 
     def mock_stream(**_kwargs: Any) -> Iterator[GenerateContentResponse]:
-        for parts in parts_per_chunk:
+        for i, parts in enumerate(parts_per_chunk, start=1):
+            # Gemini puts the finish reason on the last chunk.
+            last = i == len(parts_per_chunk)
             yield GenerateContentResponse(
-                candidates=[Candidate(content=Content(parts=parts))]
+                candidates=[
+                    Candidate(
+                        content=Content(parts=parts),
+                        finish_reason=FinishReason.STOP if last else None,
+                    )
+                ]
             )
 
     with patch.object(
@@ -9506,3 +9749,178 @@ async def test_normalized_finish_reason_astream_split_tool_call() -> None:
     for chunk in chunks[1:]:
         full += chunk
     assert full.response_metadata["normalized_finish_reason"] == "tool_call"
+
+
+# --- Issue #1618: cached_content must strip tools, tool_config, system_instruction ---
+
+
+@tool
+def _dummy_tool_for_cached_content_test(x: str) -> str:
+    """A dummy tool for testing cached_content stripping."""
+    return x
+
+
+def test_cached_content_strips_tools_tool_config_system_instruction() -> None:
+    """With cached_content set, config must omit tools, tool_config, system_instruction.
+
+    See: https://github.com/langchain-ai/langchain-google/issues/1618
+    """
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    messages: list[BaseMessage] = [
+        SystemMessage(content="You are a helpful assistant."),
+        HumanMessage(content="Hello"),
+    ]
+    with pytest.warns(UserWarning, match="tools, system_instruction"):
+        request = llm._prepare_request(
+            messages,
+            tools=cast("Sequence[Any]", [_dummy_tool_for_cached_content_test]),
+            cached_content="cachedContents/test-cache-123",
+        )
+    config = request["config"]
+
+    assert config.cached_content == "cachedContents/test-cache-123"
+    assert config.tools is None
+    assert config.tool_config is None
+    assert config.system_instruction is None
+
+
+def test_cached_content_not_set_preserves_tools_and_system_instruction() -> None:
+    """When cached_content is not set, tools and system_instruction remain in config."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    messages: list[BaseMessage] = [
+        SystemMessage(content="You are a helpful assistant."),
+        HumanMessage(content="Hello"),
+    ]
+    request = llm._prepare_request(
+        messages,
+        tools=cast("Sequence[Any]", [_dummy_tool_for_cached_content_test]),
+        cached_content=None,
+    )
+    config = request["config"]
+
+    assert config.cached_content is None
+    assert config.tools is not None
+    assert len(config.tools) >= 1
+    assert config.system_instruction is not None
+
+
+def test_cached_content_without_dropped_fields_does_not_warn() -> None:
+    """No warning when `cached_content` is set but nothing has to be dropped."""
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        request = llm._prepare_request(
+            [HumanMessage(content="Hello")],
+            cached_content="cachedContents/test-cache-123",
+        )
+
+    assert request["config"].cached_content == "cachedContents/test-cache-123"
+
+
+def test_cached_content_with_bound_tools_invoke() -> None:
+    """Model-level `cached_content` plus `bind_tools`, as `create_agent` uses it.
+
+    Agents always bind tools and usually send a system message, so the request
+    reaching the API must still omit them when a cache is configured.
+    """
+    chat, mock_generate_content = _mock_chat(
+        cached_content="cachedContents/test-cache-123"
+    )
+    bound = chat.bind_tools([_dummy_tool_for_cached_content_test])
+
+    with pytest.warns(UserWarning, match="cached_content"):
+        bound.invoke(
+            [
+                SystemMessage(content="You are a helpful assistant."),
+                HumanMessage(content="Hello"),
+            ]
+        )
+
+    config = mock_generate_content.call_args.kwargs["config"]
+    assert config.cached_content == "cachedContents/test-cache-123"
+    assert config.tools is None
+    assert config.tool_config is None
+    assert config.system_instruction is None
+
+
+class _CachedJoke(BaseModel):
+    """A joke."""
+
+    setup: str
+
+
+def test_cached_content_function_calling_raises_without_tool_call() -> None:
+    """Structured output raises, not returns `None`, when a cached call skips the tool.
+
+    The schema tool and forced `tool_choice` are not sent with `cached_content`,
+    so a text reply must surface as an error rather than a silent `None`.
+    """
+    chat, _ = _mock_chat(cached_content="cachedContents/test-cache-123")
+
+    with pytest.warns(UserWarning, match="function_calling") as record:
+        structured = chat.with_structured_output(_CachedJoke, method="function_calling")
+    assert record[0].filename == __file__
+
+    with (
+        pytest.warns(UserWarning, match="cached_content"),
+        pytest.raises(OutputParserException, match="cached_content"),
+    ):
+        structured.invoke("Tell me a joke")
+
+
+def test_cached_content_function_calling_parses_tool_call() -> None:
+    """A tool call from a cache that holds the schema tool still parses."""
+    chat, mock_generate_content = _mock_chat(
+        cached_content="cachedContents/test-cache-123"
+    )
+    mock_generate_content.return_value = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(
+                    parts=[
+                        Part(
+                            function_call=FunctionCall(
+                                name="_CachedJoke", args={"setup": "Why?"}
+                            )
+                        )
+                    ]
+                )
+            )
+        ],
+    )
+
+    with pytest.warns(UserWarning, match="cached_content"):
+        structured = chat.with_structured_output(_CachedJoke, method="function_calling")
+        result = structured.invoke("Tell me a joke")
+
+    assert result == _CachedJoke(setup="Why?")
+
+
+def test_cached_content_function_calling_include_raw_reports_parsing_error() -> None:
+    """With `include_raw=True`, a missing tool call lands in `parsing_error`.
+
+    The `include_raw` contract reports parsing failures without raising, so the
+    raw message must still be returned.
+    """
+    chat, _ = _mock_chat(cached_content="cachedContents/test-cache-123")
+
+    with pytest.warns(UserWarning, match="cached_content"):
+        structured = chat.with_structured_output(
+            _CachedJoke, method="function_calling", include_raw=True
+        )
+        result = structured.invoke("Tell me a joke")
+
+    assert isinstance(result, dict)
+    assert isinstance(result["raw"], AIMessage)
+    assert result["raw"].content == "test response"
+    assert result["parsed"] is None
+    assert isinstance(result["parsing_error"], OutputParserException)

@@ -544,7 +544,6 @@ def test_anthropic_vertex_web_search_stream() -> None:
 @pytest.mark.parametrize(
     ("model_name", "expected_max_tokens"),
     [
-        ("claude-sonnet-4-5@20250929", 64000),
         ("claude-opus-4-1@20250805", 32000),
         ("claude-opus-4-5@20251101", 64000),
         ("claude-opus-4-6@default", 128000),
@@ -552,7 +551,6 @@ def test_anthropic_vertex_web_search_stream() -> None:
         ("claude-opus-4-8@default", 128000),
         ("claude-haiku-4-5@20251001", 64000),
         # Bare base names resolve to the unique `@`-versioned profile.
-        ("claude-sonnet-4-5", 64000),
         ("claude-sonnet-4-6", 128000),
         ("claude-opus-4-8", 128000),
         ("claude-haiku-4-5", 64000),
@@ -588,7 +586,7 @@ def test_anthropic_vertex_unknown_model_fallback() -> None:
 def test_anthropic_vertex_explicit_max_tokens_override() -> None:
     """Test that explicitly set max_output_tokens is not overridden."""
     llm = ChatAnthropicVertex(
-        model_name="claude-sonnet-4-5@20250929",
+        model_name="claude-haiku-4-5@20251001",
         project="test-project",
         location="test-location",
         max_output_tokens=2048,
@@ -599,7 +597,7 @@ def test_anthropic_vertex_explicit_max_tokens_override() -> None:
 def test_anthropic_vertex_explicit_max_tokens_alias_override() -> None:
     """Test that max_tokens alias also prevents override."""
     llm = ChatAnthropicVertex(
-        model_name="claude-sonnet-4-5@20250929",
+        model_name="claude-haiku-4-5@20251001",
         project="test-project",
         location="test-location",
         max_tokens=512,
@@ -619,7 +617,7 @@ def test_anthropic_vertex_no_model_falls_back() -> None:
 def test_anthropic_vertex_model_alias_resolves_profile() -> None:
     """`model=` alias should resolve the same profile as `model_name=`."""
     llm = ChatAnthropicVertex(
-        model="claude-sonnet-4-5@20250929",
+        model="claude-haiku-4-5@20251001",
         project="test-project",
         location="test-location",
     )
@@ -658,7 +656,7 @@ def test_anthropic_vertex_profile_missing_max_output_tokens(
 
 def test_profile() -> None:
     model = ChatVertexAI(
-        model="meta/llama-3.3-70b-instruct-maas",
+        model="meta/llama-4-scout-17b-16e-instruct-maas",
         project="test-project",
         location="moon-dark1",
     )

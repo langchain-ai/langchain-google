@@ -4,15 +4,24 @@ import base64
 import mimetypes
 import os
 import re
+from contextlib import closing
 from enum import Enum
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import filetype  # type: ignore[import-untyped]
-import requests
 from google.genai.types import Blob, FileData, Part
+from langchain_core._security._transport import ssrf_safe_client
 
 # Note: noticed the previous generativelanguage_v1beta Part has a `part_metadata` field
 # that is not present in the genai.types.Part.
+
+
+if TYPE_CHECKING:
+    import httpx
+
+_MAX_REMOTE_MEDIA_BYTES = 50 * 1024 * 1024
+_MAX_MEDIA_REDIRECTS = 10
 
 
 class Route(Enum):
@@ -208,17 +217,41 @@ class ImageBytesLoader:
             url: Valid HTTP or HTTPS URL pointing to media content.
 
         Raises:
-            HTTPError: If the request fails.
+            httpx.HTTPError: If the request fails.
+            SSRFBlockedError: If the destination is blocked by the SSRF policy.
+            ValueError: If the response is encoded, too large, or redirects too often.
 
         Returns:
             Media bytes (images, PDFs, audio, video, etc.).
         """
-        response = requests.get(url)
+        with ssrf_safe_client(follow_redirects=False, timeout=5.0) as client:
+            request = client.build_request(
+                "GET", url, headers={"Accept-Encoding": "identity"}
+            )
+            for _ in range(_MAX_MEDIA_REDIRECTS + 1):
+                with closing(client.send(request, stream=True)) as response:
+                    if response.next_request is not None:
+                        request = response.next_request
+                        continue
+                    response.raise_for_status()
+                    return self._read_remote_media(response)
 
-        if not response.ok:
-            response.raise_for_status()
+        msg = "Remote media URL redirected too many times."
+        raise ValueError(msg)
 
-        return response.content
+    @staticmethod
+    def _read_remote_media(response: httpx.Response) -> bytes:
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            msg = "Remote media download requires an unencoded HTTP response."
+            raise ValueError(msg)
+
+        media = bytearray()
+        for chunk in response.iter_raw(chunk_size=64 * 1024):
+            if len(media) + len(chunk) > _MAX_REMOTE_MEDIA_BYTES:
+                msg = f"Remote media exceeds the {_MAX_REMOTE_MEDIA_BYTES}-byte limit."
+                raise ValueError(msg)
+            media.extend(chunk)
+        return bytes(media)
 
     def _is_url(self, url_string: str) -> bool:
         """Checks if a url is valid.

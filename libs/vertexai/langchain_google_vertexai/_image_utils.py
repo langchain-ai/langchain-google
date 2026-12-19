@@ -4,16 +4,25 @@ import base64
 import mimetypes
 import os
 import re
+from contextlib import closing
 from enum import Enum
 from functools import cached_property
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-import requests
 from google.cloud import storage
 from google.cloud.aiplatform_v1beta1.types.content import Part as GapicPart
+from langchain_core._security._transport import ssrf_safe_client
 from vertexai.generative_models import Image, Part
 
 # TODO: migrate to google-genai since vertexai.generative_models is deprecated
+
+
+if TYPE_CHECKING:
+    import httpx
+
+_MAX_REMOTE_IMAGE_BYTES = 50 * 1024 * 1024
+_MAX_IMAGE_REDIRECTS = 10
 
 
 class Route(Enum):
@@ -183,17 +192,41 @@ class ImageBytesLoader:
             url: Valid URL.
 
         Raises:
-            HTTP Error if there is one.
+            httpx.HTTPError: If the request fails.
+            SSRFBlockedError: If the destination is blocked by the SSRF policy.
+            ValueError: If the response is encoded, too large, or redirects too often.
 
         Returns:
             Image bytes
         """
-        response = requests.get(url)
+        with ssrf_safe_client(follow_redirects=False, timeout=5.0) as client:
+            request = client.build_request(
+                "GET", url, headers={"Accept-Encoding": "identity"}
+            )
+            for _ in range(_MAX_IMAGE_REDIRECTS + 1):
+                with closing(client.send(request, stream=True)) as response:
+                    if response.next_request is not None:
+                        request = response.next_request
+                        continue
+                    response.raise_for_status()
+                    return self._read_remote_image(response)
 
-        if not response.ok:
-            response.raise_for_status()
+        msg = "Remote image URL redirected too many times."
+        raise ValueError(msg)
 
-        return response.content
+    @staticmethod
+    def _read_remote_image(response: httpx.Response) -> bytes:
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            msg = "Remote image download requires an unencoded HTTP response."
+            raise ValueError(msg)
+
+        image = bytearray()
+        for chunk in response.iter_raw(chunk_size=64 * 1024):
+            if len(image) + len(chunk) > _MAX_REMOTE_IMAGE_BYTES:
+                msg = f"Remote image exceeds the {_MAX_REMOTE_IMAGE_BYTES}-byte limit."
+                raise ValueError(msg)
+            image.extend(chunk)
+        return bytes(image)
 
     def _blob_from_gcs(self, gcs_uri: str) -> storage.Blob:
         """Gets image `Blob` from a Google Cloud Storage URI.

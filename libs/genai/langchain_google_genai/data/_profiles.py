@@ -21,7 +21,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "release_date": "2026-04-21",
         "last_updated": "2026-04-21",
         "open_weights": False,
-        "max_input_tokens": 131072,
+        "max_input_tokens": 1048576,
         "max_output_tokens": 65536,
         "text_inputs": True,
         "image_inputs": True,
@@ -39,13 +39,16 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "deep-research-preview-04-2026": {
         "name": "Deep Research Preview (Apr-21-2026)",
         "release_date": "2026-04-21",
         "last_updated": "2026-04-21",
         "open_weights": False,
-        "max_input_tokens": 131072,
+        "max_input_tokens": 1048576,
         "max_output_tokens": 65536,
         "text_inputs": True,
         "image_inputs": True,
@@ -63,33 +66,13 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-    },
-    "gemini-2.5-computer-use-preview-10-2025": {
-        "name": "Gemini 2.5 Computer Use Preview 10-2025",
-        "release_date": "2025-10-07",
-        "last_updated": "2025-10-07",
-        "open_weights": False,
-        "max_input_tokens": 128000,
-        "max_output_tokens": 64000,
-        "text_inputs": True,
-        "image_inputs": True,
-        "audio_inputs": False,
-        "video_inputs": False,
-        "text_outputs": True,
-        "image_outputs": False,
-        "audio_outputs": False,
-        "video_outputs": False,
-        "reasoning_output": True,
-        "tool_calling": True,
-        "attachment": True,
-        "temperature": True,
-        "image_url_inputs": True,
-        "pdf_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
+        "cache": {
+            "implicit": True,
+        },
     },
     "gemini-2.5-flash": {
         "name": "Gemini 2.5 Flash",
+        "status": "deprecated",
         "release_date": "2025-06-17",
         "last_updated": "2025-06-17",
         "open_weights": False,
@@ -112,14 +95,20 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 2048,
+            },
+            "explicit": True,
+        },
     },
     "gemini-2.5-flash-image": {
         "name": "Nano Banana",
         "status": "deprecated",
-        "release_date": "2025-08-26",
-        "last_updated": "2025-08-26",
+        "release_date": "2025-10-02",
+        "last_updated": "2025-10-02",
         "open_weights": False,
-        "max_input_tokens": 32768,
+        "max_input_tokens": 65536,
         "max_output_tokens": 32768,
         "text_inputs": True,
         "image_inputs": True,
@@ -137,11 +126,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-2.5-flash-lite": {
         "name": "Gemini 2.5 Flash-Lite",
-        "release_date": "2025-06-17",
-        "last_updated": "2025-06-17",
+        "release_date": "2025-07-22",
+        "last_updated": "2025-07-22",
         "open_weights": False,
         "max_input_tokens": 1048576,
         "max_output_tokens": 65536,
@@ -162,9 +152,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-2.5-flash-preview-tts": {
         "name": "Gemini 2.5 Flash Preview TTS",
+        "status": "deprecated",
         "release_date": "2025-05-01",
         "last_updated": "2025-05-01",
         "open_weights": False,
@@ -186,9 +181,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-2.5-pro": {
         "name": "Gemini 2.5 Pro",
+        "status": "deprecated",
         "release_date": "2025-06-17",
         "last_updated": "2025-06-17",
         "open_weights": False,
@@ -211,9 +208,16 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 2048,
+            },
+            "explicit": True,
+        },
     },
     "gemini-2.5-pro-preview-tts": {
         "name": "Gemini 2.5 Pro Preview TTS",
+        "status": "deprecated",
         "release_date": "2025-05-01",
         "last_updated": "2025-05-01",
         "open_weights": False,
@@ -235,6 +239,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3-flash-preview": {
         "name": "Gemini 3 Flash Preview",
@@ -267,6 +272,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "high",
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-3-pro-image": {
         "name": "Nano Banana Pro",
@@ -291,6 +300,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3-pro-preview": {
         "image_url_inputs": True,
@@ -305,6 +315,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3.1-flash-image": {
         "name": "Nano Banana 2",
+        "status": "deprecated",
         "release_date": "2026-05-28",
         "last_updated": "2026-05-28",
         "open_weights": False,
@@ -326,6 +337,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3.1-flash-image-preview": {
         "image_url_inputs": True,
@@ -340,6 +352,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-3.1-flash-lite": {
         "name": "Gemini 3.1 Flash Lite",
+        "status": "deprecated",
         "release_date": "2026-05-07",
         "last_updated": "2026-05-07",
         "open_weights": False,
@@ -369,6 +382,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "minimal",
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-3.1-flash-lite-image": {
         "name": "Nano Banana 2 Lite",
@@ -380,7 +397,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "text_inputs": True,
         "image_inputs": True,
         "audio_inputs": False,
-        "video_inputs": False,
+        "pdf_inputs": True,
+        "video_inputs": True,
         "text_outputs": True,
         "image_outputs": True,
         "audio_outputs": False,
@@ -391,33 +409,13 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "attachment": True,
         "temperature": True,
         "image_url_inputs": True,
-        "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3.1-flash-lite-preview": {
-        "name": "Gemini 3.1 Flash Lite Preview",
-        "status": "deprecated",
-        "release_date": "2026-03-03",
-        "last_updated": "2026-03-03",
-        "open_weights": False,
-        "max_input_tokens": 1048576,
-        "max_output_tokens": 65536,
-        "text_inputs": True,
-        "image_inputs": True,
-        "audio_inputs": True,
-        "pdf_inputs": True,
-        "video_inputs": True,
-        "text_outputs": True,
-        "image_outputs": False,
-        "audio_outputs": False,
-        "video_outputs": False,
-        "reasoning_output": True,
-        "tool_calling": True,
-        "structured_output": True,
-        "attachment": True,
-        "temperature": True,
         "image_url_inputs": True,
+        "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
         "reasoning_effort_levels": [
@@ -452,9 +450,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3.1-flash-tts-preview": {
         "name": "Gemini 3.1 Flash TTS Preview",
+        "status": "deprecated",
         "release_date": "2026-04-15",
         "last_updated": "2026-04-15",
         "open_weights": False,
@@ -476,6 +476,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3.1-pro-preview": {
         "name": "Gemini 3.1 Pro Preview",
@@ -507,6 +508,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "high",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": True,
+        },
     },
     "gemini-3.1-pro-preview-customtools": {
         "name": "Gemini 3.1 Pro Preview Custom Tools",
@@ -538,9 +545,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "high",
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-3.5-flash": {
         "name": "Gemini 3.5 Flash",
+        "status": "deprecated",
         "release_date": "2026-05-19",
         "last_updated": "2026-05-19",
         "open_weights": False,
@@ -570,6 +582,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "medium",
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-3.5-flash-lite": {
         "name": "Gemini 3.5 Flash Lite",
@@ -602,6 +618,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "minimal",
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-3.5-live-translate-preview": {
         "name": "Gemini 3.5 Live Translate Preview",
@@ -609,7 +629,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "last_updated": "2026-06-09",
         "open_weights": False,
         "max_input_tokens": 16384,
-        "max_output_tokens": 32768,
+        "max_output_tokens": 16384,
         "text_inputs": False,
         "image_inputs": False,
         "audio_inputs": True,
@@ -626,6 +646,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "gemini-3.6-flash": {
         "name": "Gemini 3.6 Flash",
@@ -658,9 +679,16 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "medium",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": True,
+        },
     },
     "gemini-3.7-flash": {
         "name": "Gemini 3.7 Flash",
+        "status": "deprecated",
         "release_date": "2026-08-13",
         "last_updated": "2026-08-13",
         "open_weights": False,
@@ -683,6 +711,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-3.8-flash": {
         "name": "Gemini 3.8 Flash",
@@ -708,9 +740,16 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": True,
+        },
     },
     "gemini-4-argon": {
         "name": "Gemini 4 Argon",
+        "status": "deprecated",
         "release_date": "2026-10-13",
         "last_updated": "2026-10-13",
         "open_weights": False,
@@ -739,6 +778,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "high",
         ],
         "reasoning_effort_default": "medium",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-carbon": {
         "name": "Gemini 4 Carbon",
@@ -764,12 +808,19 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
         "reasoning_effort_levels": [
             "low",
             "medium",
             "high",
         ],
         "reasoning_effort_default": "medium",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-hydrogen": {
         "name": "Gemini 4 Hydrogen",
@@ -795,6 +846,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
         "reasoning_effort_levels": [
             "low",
             "medium",
@@ -802,6 +855,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "xhigh",
         ],
         "reasoning_effort_default": "high",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-4-neon": {
         "name": "Gemini 4 Neon",
@@ -827,6 +885,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "mid_conversation_system_messages": True,
+        "mid_conversation_tools": True,
         "reasoning_effort_levels": [
             "low",
             "medium",
@@ -834,11 +894,17 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "xhigh",
         ],
         "reasoning_effort_default": "high",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-embedding-001": {
         "name": "Gemini Embedding 001",
-        "release_date": "2025-05-20",
-        "last_updated": "2025-05-20",
+        "status": "deprecated",
+        "release_date": "2025-07-14",
+        "last_updated": "2025-07-14",
         "open_weights": False,
         "max_input_tokens": 2048,
         "max_output_tokens": 1,
@@ -885,8 +951,8 @@ _PROFILES: dict[str, dict[str, Any]] = {
     },
     "gemini-flash-latest": {
         "name": "Gemini Flash Latest",
-        "release_date": "2026-08-13",
-        "last_updated": "2026-08-13",
+        "release_date": "2026-09-02",
+        "last_updated": "2026-09-02",
         "open_weights": False,
         "max_input_tokens": 1048576,
         "max_output_tokens": 65536,
@@ -907,6 +973,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": True,
+        },
     },
     "gemini-flash-lite-latest": {
         "name": "Gemini Flash-Lite Latest",
@@ -932,30 +1004,10 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
-    },
-    "gemini-omni-flash-preview": {
-        "name": "Gemini Omni Flash Preview",
-        "release_date": "2026-06-30",
-        "last_updated": "2026-06-30",
-        "open_weights": False,
-        "max_input_tokens": 131072,
-        "max_output_tokens": 65536,
-        "text_inputs": True,
-        "image_inputs": True,
-        "audio_inputs": False,
-        "video_inputs": True,
-        "text_outputs": False,
-        "image_outputs": False,
-        "audio_outputs": False,
-        "video_outputs": True,
-        "reasoning_output": True,
-        "tool_calling": False,
-        "attachment": True,
-        "temperature": True,
-        "image_url_inputs": True,
-        "pdf_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
+        "cache": {
+            "implicit": True,
+            "explicit": True,
+        },
     },
     "gemini-pro-latest": {
         "name": "Gemini Pro Latest",
@@ -981,6 +1033,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "image_url_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+            "explicit": True,
+        },
     },
     "gemma-4-26b-a4b-it": {
         "name": "Gemma 4 26B A4B IT",
@@ -1037,7 +1095,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "release_date": "2026-03-25",
         "last_updated": "2026-03-25",
         "open_weights": False,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 131072,
         "max_output_tokens": 65536,
         "text_inputs": True,
         "image_inputs": True,
@@ -1056,13 +1114,14 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
     "lyria-3-pro-preview": {
         "name": "Lyria 3 Pro Preview",
         "release_date": "2026-03-25",
         "last_updated": "2026-03-25",
         "open_weights": False,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 131072,
         "max_output_tokens": 65536,
         "text_inputs": True,
         "image_inputs": True,
@@ -1081,5 +1140,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "pdf_inputs": True,
         "image_tool_message": True,
         "tool_choice": True,
+        "cache": False,
     },
 }

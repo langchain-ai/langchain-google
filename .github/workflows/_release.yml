@@ -312,7 +312,9 @@ jobs:
         id: "auth"
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
-          credentials_json: "${{ secrets.GOOGLE_CREDENTIALS }}"
+          workload_identity_provider: projects/1068204886355/locations/global/workloadIdentityPools/github-actions/providers/github-oidc
+          service_account: oss-integration-tests@langchain-test-387119.iam.gserviceaccount.com
+          project_id: langchain-test-387119
 
       - name: Run integration tests
         continue-on-error: ${{ inputs.allow-integration-test-failures }}

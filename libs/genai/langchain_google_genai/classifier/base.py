@@ -14,6 +14,7 @@ from langchain_core.utils import secret_from_env
 from pydantic import ConfigDict, Field, SecretStr, model_validator
 from typing_extensions import override
 
+from langchain_google_genai._common import get_user_agent
 from langchain_google_genai.classifier._input import (
     _to_decision_input,
     _to_decision_questions,
@@ -32,10 +33,11 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     confidence, and token usage so application code can decide whether to act,
     route, or request human review.
 
-    `ChoiceAnswer.confidence` and `ScoreAnswer.confidence` are the probability of the
-    selected label or level. The API's `NoulAnswer` confidence, `max(noul, 1 - noul)`,
-    is not kept because it can be computed from `noul`. `NoulAnswer.noul` is always
-    between `0.01` and `0.99`, so a threshold above `0.99` never matches.
+    `ChoiceAnswer.confidence` is the probability of the selected label. How
+    `ScoreAnswer.confidence` is computed, and the range `NoulAnswer.noul` can take,
+    differ between Decisions models, so recheck thresholds when changing models. The
+    API's `NoulAnswer` confidence, `max(noul, 1 - noul)`, is not kept because it can
+    be computed from `noul`.
 
     Requests always use the Gemini Developer API.
 
@@ -43,7 +45,9 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     messages, is sent as JSON text, with messages converted to role/content objects.
     LangChain standard media blocks (`type` of `image`, `audio`, `video`, or `file`,
     with `base64` or `url` data) are sent as native media at the position where they
-    appear in the JSON text.
+    appear in the JSON text. Media options such as `resolution` (or
+    `media_resolution`) and document `processing` can be set on the block or in its
+    `extras`.
 
     Args:
         model: Decisions model used to answer questions.
@@ -71,7 +75,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
 
         from langchain_google_genai import GoogleGenAIClassifier
 
-        classifier = GoogleGenAIClassifier(model="gemini-decision-1")
+        classifier = GoogleGenAIClassifier(model="gemini-decision-2")
         response = classifier.invoke(
             {
                 "state": "Stripe has failed to connect for three days. Help ASAP.",
@@ -114,6 +118,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
                                 "type": "image",
                                 "base64": image_data,
                                 "mime_type": "image/jpeg",
+                                "extras": {"resolution": "high"},
                             },
                         ]
                     )
@@ -127,7 +132,7 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     """
 
     model: str = Field(min_length=1)
-    """Decisions model name, such as `gemini-decision-1`."""
+    """Decisions model name, such as `gemini-decision-2`."""
 
     google_api_key: SecretStr | None = Field(
         alias="api_key",
@@ -208,8 +213,10 @@ class GoogleGenAIClassifier(BaseDecisionModel):
 
     @property
     def _http_options(self) -> types.HttpOptions:
+        _, user_agent = get_user_agent("GoogleGenAIClassifier")
         return types.HttpOptions(
             base_url=self.base_url,
+            headers={"user-agent": user_agent},
             timeout=int(self.timeout * 1000) if self.timeout is not None else None,
             retry_options=(
                 types.HttpRetryOptions(attempts=self.max_retries)

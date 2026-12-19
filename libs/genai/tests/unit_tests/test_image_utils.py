@@ -1,8 +1,65 @@
 """Tests for the _image_utils module."""
 
+from unittest.mock import Mock, call, patch
+
 import pytest
+from langchain_core._security._exceptions import SSRFBlockedError
 
 from langchain_google_genai._image_utils import ImageBytesLoader, Route
+
+
+def test_load_bytes_returns_remote_media() -> None:
+    with patch("langchain_google_genai._image_utils.ssrf_safe_client") as factory:
+        client = factory.return_value.__enter__.return_value
+        redirect = Mock()
+        response = Mock()
+        client.send.side_effect = [redirect, response]
+        response.next_request = None
+        response.headers = {}
+        response.iter_raw.return_value = [b"image ", b"bytes"]
+        assert ImageBytesLoader().load_bytes("https://example.com/image.png") == (
+            b"image bytes"
+        )
+
+    factory.assert_called_once_with(follow_redirects=False, timeout=5.0)
+    assert client.send.call_args_list == [
+        call(client.build_request.return_value, stream=True),
+        call(redirect.next_request, stream=True),
+    ]
+    redirect.iter_raw.assert_not_called()
+    redirect.close.assert_called_once()
+    response.raise_for_status.assert_called_once()
+    response.close.assert_called_once()
+
+
+def test_load_bytes_stops_at_media_limit() -> None:
+    with (
+        patch("langchain_google_genai._image_utils._MAX_REMOTE_MEDIA_BYTES", 4),
+        patch("langchain_google_genai._image_utils.ssrf_safe_client") as factory,
+        pytest.raises(ValueError, match="4-byte limit"),
+    ):
+        response = factory.return_value.__enter__.return_value.send.return_value
+        response.next_request = None
+        response.headers = {}
+        chunks = iter([b"ab", b"cde", b"unread"])
+        response.iter_raw.return_value = chunks
+        ImageBytesLoader().load_bytes("https://example.com/image.png")
+
+    assert next(chunks) == b"unread"
+    response.close.assert_called_once()
+
+
+def test_load_bytes_enforces_destination_policy() -> None:
+    with (
+        patch(
+            "langchain_core._security._transport.validate_url_sync",
+            side_effect=SSRFBlockedError("destination rejected by test policy"),
+        ) as validate,
+        pytest.raises(SSRFBlockedError, match="destination rejected by test policy"),
+    ):
+        ImageBytesLoader().load_bytes("https://example.com/image.png")
+
+    validate.assert_called_once()
 
 
 class TestImageBytesLoader:
