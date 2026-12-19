@@ -12,9 +12,10 @@ import requests
 from google.oauth2.credentials import Credentials
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.load import dumpd
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.utils._gateway import langsmith_gateway
 
-from langchain_google_vertexai import ChatVertexAI
+from langchain_google_vertexai import ChatVertexAI, VertexAI
 
 MODEL_NAME = "gemini-2.5-flash"
 DEFAULT_GATEWAY = "https://gateway.smith.langchain.com"
@@ -99,6 +100,8 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[_Sent]:
         request = _Sent(method, url, dict(kwargs.get("headers") or {}), kwargs["data"])
         captured.append(request)
         body: Any = _TOOL_RESPONSE if request.body.get("tools") else _TEXT_RESPONSE
+        if ":countTokens" in url:
+            body = {"totalTokens": 1}
         if ":streamGenerateContent" in url:
             body = [body, body]
         response = requests.Response()
@@ -388,3 +391,55 @@ def test_context_headers_not_serialized_or_traced(sent: list[_Sent]) -> None:
     assert SERVICE_KEY not in json.dumps(dumpd(llm))
     assert SERVICE_KEY not in repr(llm)
     assert SERVICE_KEY not in json.dumps(llm.model_dump(), default=str)
+
+
+@pytest.mark.parametrize("field", ["client", "async_client"])
+def test_gateway_rejects_injected_clients(field: str) -> None:
+    with (
+        langsmith_gateway(
+            api_key=GATEWAY_KEY,
+            base_url="https://gateway.test",
+            headers={"X-Service-Key": SERVICE_KEY},
+        ),
+        pytest.raises(ValueError, match="client"),
+    ):
+        clients: dict[str, Any] = {field: object()}
+        ChatVertexAI(model=MODEL_NAME, **clients)
+
+
+def test_legacy_llm_ignores_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_GATEWAY", "true")
+    llm = VertexAI(model_name=MODEL_NAME, project="my-project")
+    assert not llm.client._via_langsmith_gateway
+    assert (
+        llm.client.client_options.api_endpoint
+        == "us-central1-aiplatform.googleapis.com"
+    )
+
+
+def test_gateway_cache_requires_project_or_full_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_gateway(monkeypatch)
+    llm = ChatVertexAI(model=MODEL_NAME)
+    messages: list[BaseMessage] = [HumanMessage(content="hi")]
+    with pytest.raises(ValueError, match="project"):
+        llm._prepare_request_gemini(messages, cached_content="abc")
+    name = "projects/my-project/locations/us-central1/cachedContents/abc"
+    assert (
+        llm._prepare_request_gemini(messages, cached_content=name).cached_content
+        == name
+    )
+
+
+def test_gateway_token_counts_include_context_headers(sent: list[_Sent]) -> None:
+    with langsmith_gateway(
+        api_key=GATEWAY_KEY,
+        base_url="https://gateway.test",
+        headers={"X-Service-Key": SERVICE_KEY},
+    ):
+        llm = ChatVertexAI(model=MODEL_NAME)
+    assert llm.get_num_tokens("hi") == 1
+    assert llm.get_num_tokens_from_messages([HumanMessage(content="hi")]) == 1
+    assert len(sent) == 2
+    assert all(request.headers["x-service-key"] == SERVICE_KEY for request in sent)

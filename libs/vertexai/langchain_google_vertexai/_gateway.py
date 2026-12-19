@@ -65,6 +65,11 @@ def _resolve_langsmith_gateway(values: Mapping[str, Any]) -> _GatewayRoute | Non
         gateway_url, config.base_url
     ):
         return None
+    if values.get("client") is not None or values.get("async_client") is not None:
+        msg = (
+            "The LangSmith gateway cannot be used with a custom client or async_client."
+        )
+        raise ValueError(msg)
     return _GatewayRoute(config.base_url, config.api_key.get_secret_value())
 
 

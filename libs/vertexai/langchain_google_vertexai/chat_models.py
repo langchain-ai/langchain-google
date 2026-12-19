@@ -2430,6 +2430,9 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             or "/cachedContents/" in cached_content
         ):
             return cached_content
+        if not self.project:
+            msg = "Provide a project or a fully qualified cached_content resource name."
+            raise ValueError(msg)
         return (
             f"projects/{self.project}/locations/{self.location}/"
             f"cachedContents/{cached_content}"
@@ -2503,7 +2506,8 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
                 "endpoint": self.full_model_name,
                 "model": self.full_model_name,
                 "contents": contents,
-            }
+            },
+            metadata=self._request_metadata,
         )
         return response.total_tokens
 
@@ -2566,7 +2570,8 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
                 "endpoint": self.full_model_name,
                 "model": self.full_model_name,
                 "contents": contents,
-            }
+            },
+            metadata=self._request_metadata,
         )
         return response.total_tokens
 

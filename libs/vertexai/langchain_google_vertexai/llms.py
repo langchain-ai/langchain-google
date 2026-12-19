@@ -23,6 +23,12 @@ from langchain_google_vertexai.chat_models import ChatVertexAI
 logger = logging.getLogger(__name__)
 
 
+class _LegacyChatVertexAI(ChatVertexAI):
+    """Keep the legacy LLM on its own Google authentication and routing."""
+
+    _supports_langsmith_gateway = False
+
+
 @typing_deprecated(
     "Use [`GoogleGenerativeAI`][langchain_google_genai.GoogleGenerativeAI] instead."
 )
@@ -119,7 +125,7 @@ class VertexAI(_VertexAICommon, BaseLLM):
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
         """Validate that the python package exists in environment."""
-        self.client = ChatVertexAI(
+        self.client = _LegacyChatVertexAI(
             model_name=self.model_name,
             tuned_model_name=self.tuned_model_name,
             project=self.project,
