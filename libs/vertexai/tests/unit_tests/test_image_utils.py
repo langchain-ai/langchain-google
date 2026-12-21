@@ -1,6 +1,8 @@
+import socket
 from tempfile import NamedTemporaryFile
 from unittest.mock import Mock, call, patch
 
+import httpx
 import pytest
 from langchain_core._security._exceptions import SSRFBlockedError
 
@@ -115,6 +117,79 @@ def test_load_bytes_enforces_destination_policy() -> None:
         ImageBytesLoader().load_bytes("https://example.com/image.png")
 
     validate.assert_called_once()
+
+
+def test_load_bytes_follows_redirect_through_ssrf_transport() -> None:
+    resolved_hosts: list[str] = []
+    sent_requests: list[httpx.Request] = []
+
+    def fake_getaddrinfo(
+        host: str,
+        port: int,
+        type: int = 0,  # noqa: A002
+    ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
+        resolved_hosts.append(host)
+        ip = "93.184.216.34" if host == "example.com" else "93.184.216.35"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    def fake_handle_request(
+        _self: httpx.HTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        sent_requests.append(request)
+        if len(sent_requests) == 1:
+            return httpx.Response(
+                302,
+                headers={"location": "https://cdn.example.com/photo.jpg"},
+                request=request,
+            )
+        return httpx.Response(
+            200, stream=httpx.ByteStream(b"jpeg-bytes"), request=request
+        )
+
+    with (
+        patch("socket.getaddrinfo", side_effect=fake_getaddrinfo),
+        patch.object(httpx.HTTPTransport, "handle_request", fake_handle_request),
+    ):
+        result = ImageBytesLoader().load_bytes("https://example.com/photo.jpg")
+
+    assert result == b"jpeg-bytes"
+    assert resolved_hosts == ["example.com", "cdn.example.com"]
+    assert len(sent_requests) == 2
+    assert sent_requests[0].headers["accept-encoding"] == "identity"
+    assert sent_requests[1].headers["accept-encoding"] == "identity"
+    assert sent_requests[0].extensions["sni_hostname"] == b"example.com"
+    assert sent_requests[1].extensions["sni_hostname"] == b"cdn.example.com"
+
+
+def test_load_bytes_blocks_redirect_to_private_ip() -> None:
+    sent_requests: list[httpx.Request] = []
+
+    def fake_getaddrinfo(
+        host: str,
+        port: int,
+        type: int = 0,  # noqa: A002
+    ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
+        ip = "93.184.216.34" if host == "example.com" else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    def fake_handle_request(
+        _self: httpx.HTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        sent_requests.append(request)
+        return httpx.Response(
+            302,
+            headers={"location": "https://internal.example.com/secret.jpg"},
+            request=request,
+        )
+
+    with (
+        patch("socket.getaddrinfo", side_effect=fake_getaddrinfo),
+        patch.object(httpx.HTTPTransport, "handle_request", fake_handle_request),
+        pytest.raises(SSRFBlockedError),
+    ):
+        ImageBytesLoader().load_bytes("https://example.com/photo.jpg")
+
+    assert len(sent_requests) == 1
 
 
 def test_image_bytes_loader() -> None:

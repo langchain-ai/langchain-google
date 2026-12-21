@@ -62,6 +62,7 @@ jobs:
           GOOGLE_CSE_ID: ${{ secrets.GOOGLE_CSE_ID }}
           GOOGLE_VERTEX_AI_WEB_CREDENTIALS: ${{ secrets.GOOGLE_VERTEX_AI_WEB_CREDENTIALS }}
           LANGCHAIN_TESTS_USER_AGENT: ${{ secrets.LANGCHAIN_TESTS_USER_AGENT }}
+          PROJECT_ID: ${{ steps.auth.outputs.project_id }}
           # Passed as an env var instead of `${{ }}` in the script; Make picks it
           # up as `$(EXTRA_PYTEST_ARGS)`. Only users with write access can dispatch.
           EXTRA_PYTEST_ARGS: ${{ inputs.pytest-args }}
