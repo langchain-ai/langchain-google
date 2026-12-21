@@ -11,10 +11,10 @@ variables:
 
 import os
 import time
-from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from google.api_core.exceptions import NotFound
 from google.cloud import vectorsearch_v1beta
 from langchain_core.documents import Document
 
@@ -103,60 +103,57 @@ def datastore_vector_store_v2(
 
 @pytest.fixture(scope="module")
 def semantic_search_collection():
-    """Creates a collection with semantic search support and cleans up after tests."""
+    """Returns a reusable collection with semantic search support."""
     project_id = os.environ["PROJECT_ID"]
     region = os.environ.get("REGION", "us-central1")
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    collection_id = f"test-semantic-search-{timestamp}"
+    collection_id = os.environ.get(
+        "VECTOR_SEARCH_V2_SEMANTIC_COLLECTION_ID",
+        "langchain-test-semantic-search-collection",
+    )
 
     client = vectorsearch_v1beta.VectorSearchServiceClient()
     parent = f"projects/{project_id}/locations/{region}"
+    collection_name = f"{parent}/collections/{collection_id}"
 
-    # Create collection with semantic search configuration
-    request = vectorsearch_v1beta.CreateCollectionRequest(
-        parent=parent,
-        collection_id=collection_id,
-        collection={
-            "data_schema": {
-                "type": "object",
-                "properties": {
-                    "page_content": {"type": "string"},
-                    "topic": {"type": "string"},
-                    "source": {"type": "string"},
-                    "category": {"type": "string"},
-                    "id": {"type": "string"},
+    try:
+        client.get_collection(name=collection_name)
+    except NotFound:
+        request = vectorsearch_v1beta.CreateCollectionRequest(
+            parent=parent,
+            collection_id=collection_id,
+            collection={
+                "data_schema": {
+                    "type": "object",
+                    "properties": {
+                        "page_content": {"type": "string"},
+                        "topic": {"type": "string"},
+                        "source": {"type": "string"},
+                        "category": {"type": "string"},
+                        "id": {"type": "string"},
+                    },
                 },
-            },
-            "vector_schema": {
-                "embedding": {
-                    "dense_vector": {
-                        "dimensions": 768,
-                        "vertex_embedding_config": {
-                            "model_id": "text-embedding-005",
-                            "text_template": "{page_content}",
-                            "task_type": "RETRIEVAL_DOCUMENT",
+                "vector_schema": {
+                    "embedding": {
+                        "dense_vector": {
+                            "dimensions": 768,
+                            "vertex_embedding_config": {
+                                "model_id": "text-embedding-005",
+                                "text_template": "{page_content}",
+                                "task_type": "RETRIEVAL_DOCUMENT",
+                            },
                         },
                     },
                 },
             },
-        },
-    )
+        )
+        operation = client.create_collection(request=request)
+        operation.result()
 
-    operation = client.create_collection(request=request)
-    operation.result()  # Wait for collection creation
-
-    yield {
+    return {
         "project_id": project_id,
         "region": region,
         "collection_id": collection_id,
     }
-
-    # Cleanup: Delete the collection
-    collection_name = f"{parent}/collections/{collection_id}"
-    try:
-        client.delete_collection(name=collection_name)
-    except Exception as e:
-        print(f"Warning: Failed to delete collection {collection_id}: {e}")
 
 
 @pytest.mark.extended
@@ -411,25 +408,28 @@ def test_vector_store_v2_semantic_search(
     )
     data_client.batch_create_data_objects(request=request)
 
-    # Wait for indexing and embedding generation
-    time.sleep(5)
+    try:
+        # Wait for indexing and embedding generation
+        time.sleep(5)
 
-    # Perform semantic search - embeddings are generated automatically
-    results = vector_store.semantic_search(
-        query="Tell me about animals",
-        k=3,
-        search_field="embedding",  # Field with vertex_embedding_config
-        task_type="RETRIEVAL_QUERY",
-    )
+        # Perform semantic search - embeddings are generated automatically
+        results = vector_store.semantic_search(
+            query="Tell me about animals",
+            k=3,
+            search_field="embedding",  # Field with vertex_embedding_config
+            task_type="RETRIEVAL_QUERY",
+        )
 
-    assert len(results) > 0, "Semantic search should return results"
-    # The animal-related documents should be ranked higher
-    animal_results = [
-        doc
-        for doc in results
-        if "topic" in doc.metadata and doc.metadata["topic"] == "animals"
-    ]
-    assert len(animal_results) > 0, "Should find animal-related documents"
+        assert len(results) > 0, "Semantic search should return results"
+        # The animal-related documents should be ranked higher
+        animal_results = [
+            doc
+            for doc in results
+            if "topic" in doc.metadata and doc.metadata["topic"] == "animals"
+        ]
+        assert len(animal_results) > 0, "Should find animal-related documents"
+    finally:
+        vector_store.delete(ids=ids)
 
 
 @pytest.mark.extended
@@ -502,20 +502,23 @@ def test_vector_store_v2_text_search(
     )
     data_client.batch_create_data_objects(request=request)
 
-    # Wait for indexing
-    time.sleep(5)
+    try:
+        # Wait for indexing
+        time.sleep(5)
 
-    # Perform text search for exact keyword match
-    results = vector_store.text_search(
-        query="Python",
-        k=3,
-        data_field_names=["page_content"],
-    )
+        # Perform text search for exact keyword match
+        results = vector_store.text_search(
+            query="Python",
+            k=3,
+            data_field_names=["page_content"],
+        )
 
-    assert len(results) > 0, "Text search should return results"
-    # Should find the Python document
-    python_found = any("Python" in doc.page_content for doc in results)
-    assert python_found, "Should find document containing 'Python'"
+        assert len(results) > 0, "Text search should return results"
+        # Should find the Python document
+        python_found = any("Python" in doc.page_content for doc in results)
+        assert python_found, "Should find document containing 'Python'"
+    finally:
+        vector_store.delete(ids=ids)
 
 
 @pytest.mark.extended
@@ -593,32 +596,35 @@ def test_vector_store_v2_semantic_text_hybrid_search(
     )
     data_client.batch_create_data_objects(request=request)
 
-    # Wait for indexing and embedding generation
-    time.sleep(5)
+    try:
+        # Wait for indexing and embedding generation
+        time.sleep(5)
 
-    # Perform hybrid search - combines semantic understanding + keyword matching
-    results = vector_store.hybrid_search(
-        query="Men's short for beach",
-        k=10,
-        search_field="embedding",
-        data_field_names=["page_content"],
-        task_type="RETRIEVAL_QUERY",
-    )
+        # Perform hybrid search - combines semantic understanding + keyword matching
+        results = vector_store.hybrid_search(
+            query="Men's short for beach",
+            k=10,
+            search_field="embedding",
+            data_field_names=["page_content"],
+            task_type="RETRIEVAL_QUERY",
+        )
 
-    assert len(results) > 0, "Hybrid search should return results"
+        assert len(results) > 0, "Hybrid search should return results"
 
-    # Hybrid search should find both:
-    # 1. Semantic match: "swim trunks" (semantically similar to "short for beach")
-    # 2. Keyword match: "Beach shorts" (contains both "short" and "beach")
-    result_contents = [doc.page_content for doc in results]
+        # Hybrid search should find both:
+        # 1. Semantic match: "swim trunks" (semantically similar to "short for beach")
+        # 2. Keyword match: "Beach shorts" (contains both "short" and "beach")
+        result_contents = [doc.page_content for doc in results]
 
-    # Check that summer/beach related items rank higher than winter items
-    beach_or_short_found = any(
-        "beach" in content.lower() or "short" in content.lower()
-        for content in result_contents
-    )
-    assert beach_or_short_found, "Should find beach or short related items"
+        # Check that summer/beach related items rank higher than winter items
+        beach_or_short_found = any(
+            "beach" in content.lower() or "short" in content.lower()
+            for content in result_contents
+        )
+        assert beach_or_short_found, "Should find beach or short related items"
 
-    print("\n Hybrid search results for 'Men's short for beach':")
-    for i, doc in enumerate(results[:5], 1):
-        print(f"  {i}. {doc.page_content}")
+        print("\n Hybrid search results for 'Men's short for beach':")
+        for i, doc in enumerate(results[:5], 1):
+            print(f"  {i}. {doc.page_content}")
+    finally:
+        vector_store.delete(ids=ids)

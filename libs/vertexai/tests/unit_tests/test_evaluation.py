@@ -124,3 +124,52 @@ def test_evaluate_parwise() -> None:
             "explanation": "test",
             "confidence": 0.85,
         }
+
+
+def test_evaluator_global_location_uses_global_endpoint() -> None:
+    with (
+        patch(
+            "langchain_google_vertexai.evaluators.evaluation.EvaluationServiceClient"
+        ) as mc,
+        patch(
+            "langchain_google_vertexai.evaluators.evaluation.EvaluationServiceAsyncClient"
+        ) as amc,
+    ):
+        mc.return_value.common_location_path.return_value = (
+            "projects/test/locations/global"
+        )
+        evaluator = VertexStringEvaluator(
+            metric="safety", project_id="test", location="global"
+        )
+        assert (
+            mc.call_args.kwargs["client_options"].api_endpoint
+            == "aiplatform.googleapis.com"
+        )
+        assert (
+            amc.call_args.kwargs["client_options"].api_endpoint
+            == "aiplatform.googleapis.com"
+        )
+        mc.return_value.common_location_path.assert_called_once_with("test", "global")
+        assert evaluator._location == "projects/test/locations/global"
+
+
+def test_evaluator_regional_location_uses_regional_endpoint() -> None:
+    with (
+        patch(
+            "langchain_google_vertexai.evaluators.evaluation.EvaluationServiceClient"
+        ) as mc,
+        patch(
+            "langchain_google_vertexai.evaluators.evaluation.EvaluationServiceAsyncClient"
+        ) as amc,
+    ):
+        VertexStringEvaluator(
+            metric="safety", project_id="test", location="us-central1"
+        )
+        assert (
+            mc.call_args.kwargs["client_options"].api_endpoint
+            == "us-central1-aiplatform.googleapis.com"
+        )
+        assert (
+            amc.call_args.kwargs["client_options"].api_endpoint
+            == "us-central1-aiplatform.googleapis.com"
+        )

@@ -207,6 +207,7 @@ class ImageBytesLoader:
                 with closing(client.send(request, stream=True)) as response:
                     if response.next_request is not None:
                         request = response.next_request
+                        request.read()
                         continue
                     response.raise_for_status()
                     return self._read_remote_image(response)
