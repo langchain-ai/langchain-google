@@ -459,7 +459,10 @@ def _v1beta_dict_to_part(part: Mapping[str, Any]) -> Part | None:
 
 
 try:
-    from langchain_core.utils._gateway import _gateway_headers, _with_gateway_headers
+    from langchain_core.utils._gateway import (  # type: ignore[attr-defined, unused-ignore]
+        _gateway_headers,
+        _with_gateway_headers,
+    )
 except ImportError:  # langchain-core < 1.8.2 has no `langsmith_gateway` headers.
 
     def _gateway_headers() -> dict[str, str]:

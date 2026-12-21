@@ -9,9 +9,13 @@ import httpx
 import pytest
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.load import dumpd
-from langchain_core.utils._gateway import langsmith_gateway
+from langchain_core.utils import _gateway
 
 from langchain_google_genai import ChatGoogleGenerativeAI
+
+if not hasattr(_gateway, "langsmith_gateway"):
+    pytest.skip("requires langchain-core>=1.8.2", allow_module_level=True)
+langsmith_gateway = _gateway.langsmith_gateway
 
 MODEL_NAME = "gemini-2.5-flash"
 GATEWAY_URL = "https://gateway.test"
