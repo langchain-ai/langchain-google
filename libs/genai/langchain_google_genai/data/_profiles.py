@@ -936,10 +936,6 @@ _PROFILES: dict[str, dict[str, Any]] = {
         },
     },
     "gemini-helium": {
-        "image_url_inputs": True,
-        "pdf_inputs": True,
-        "image_tool_message": True,
-        "tool_choice": True,
         "name": "Gemini Helium",
         "release_date": "2026-12-18",
         "last_updated": "2026-12-18",
@@ -949,6 +945,7 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "text_inputs": True,
         "image_inputs": True,
         "audio_inputs": True,
+        "pdf_inputs": True,
         "video_inputs": True,
         "text_outputs": True,
         "image_outputs": False,
@@ -958,9 +955,12 @@ _PROFILES: dict[str, dict[str, Any]] = {
         "tool_calling": True,
         "structured_output": True,
         "attachment": True,
+        "temperature": False,
+        "image_url_inputs": True,
+        "image_tool_message": True,
+        "tool_choice": True,
         "mid_conversation_system_messages": True,
         "mid_conversation_tools": True,
-        "temperature": False,
         "reasoning_effort_levels": [
             "minimal",
             "low",
@@ -969,6 +969,11 @@ _PROFILES: dict[str, dict[str, Any]] = {
             "xhigh",
         ],
         "reasoning_effort_default": "high",
+        "cache": {
+            "implicit": {
+                "min_tokens": 4096,
+            },
+        },
     },
     "gemini-embedding-001": {
         "name": "Gemini Embedding 001",
