@@ -394,7 +394,6 @@ def test_carbon_request(reasoning_effort: Literal["low", "medium", "high"]) -> N
         "us.gemini-4-carbon",
         "gemini-helium",
         "models/gemini-helium",
-        "gemini-4-helium",
     ],
 )
 def test_code_execution_supported_models(model_name: str) -> None:
@@ -598,7 +597,6 @@ def test_parse_history() -> None:
         "gemini-4-hydrogen",
         "gemini-4-neon",
         "gemini-helium",
-        "gemini-4-helium",
         "gemini-2.5-flash",
         "gemini-2.5-pro",
     ],
@@ -6245,7 +6243,6 @@ def test_thinking_budget_and_include_thoughts_with_structured_output() -> None:
         ("gemini-4-neon", True),
         ("gemini-helium", True),
         ("models/gemini-helium", True),
-        ("gemini-4-helium", True),
         ("gemini-3.5-flash", False),
         ("gemini-3.1-flash-lite", False),
         ("gemini-3.6-flash-preview", False),
@@ -6276,7 +6273,6 @@ def test_is_new_gemini_model() -> None:
     [
         # Google names new models without a version number.
         ("gemini-helium", True),
-        ("gemini-4-helium", True),
         ("models/gemini-helium", True),
         ("GEMINI-HELIUM", True),
         ("gemini-helium-001", True),
@@ -6997,7 +6993,7 @@ def test_neon_request(
     assert config.thinking_config.thinking_level == reasoning_effort.upper()
 
 
-@pytest.mark.parametrize("model", ["gemini-helium", "gemini-4-helium"])
+@pytest.mark.parametrize("model", ["gemini-helium"])
 @pytest.mark.parametrize(
     "reasoning_effort", ["minimal", "low", "medium", "high", "xhigh"]
 )
@@ -7157,11 +7153,6 @@ def test_xhigh_thinking_level_uses_profile_override() -> None:
             ["minimal", "low", "medium", "high", "xhigh"],
             "high",
         ),
-        (
-            "gemini-4-helium",
-            ["minimal", "low", "medium", "high", "xhigh"],
-            "high",
-        ),
         ("gemini-2.5-pro", None, None),
     ],
 )
@@ -7271,7 +7262,6 @@ def test_generation_config_constructor_defaults_are_preserved() -> None:
         "gemini-4-hydrogen",
         "gemini-4-neon",
         "gemini-helium",
-        "gemini-4-helium",
         "gemini-2.5-flash",
         "gemini-2.5-pro",
     ],

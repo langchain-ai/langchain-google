@@ -78,30 +78,3 @@ mid_conversation_tools = true
 temperature = false
 reasoning_effort_levels = ["minimal", "low", "medium", "high", "xhigh"]
 reasoning_effort_default = "high"
-
-# Temporary alias Google added for the Helium launch.
-[overrides."gemini-4-helium"]
-name = "Gemini Helium (gemini-4-helium alias)"
-release_date = "2026-12-18"
-last_updated = "2026-12-18"
-open_weights = false
-max_input_tokens = 1048576
-max_output_tokens = 65536
-text_inputs = true
-image_inputs = true
-audio_inputs = true
-pdf_inputs = true
-video_inputs = true
-text_outputs = true
-image_outputs = false
-audio_outputs = false
-video_outputs = false
-reasoning_output = true
-tool_calling = true
-structured_output = true
-attachment = true
-mid_conversation_system_messages = true
-mid_conversation_tools = true
-temperature = false
-reasoning_effort_levels = ["minimal", "low", "medium", "high", "xhigh"]
-reasoning_effort_default = "high"

@@ -1715,7 +1715,6 @@ _FIXED_SAMPLING_AND_NO_PREFILL_MODELS = frozenset(
         "gemini-4-hydrogen",
         "gemini-4-neon",
         "gemini-helium",
-        "gemini-4-helium",
     }
 )
 _CUSTOM_SAMPLING_PARAMETERS = ("temperature", "top_k", "top_p")
