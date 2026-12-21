@@ -39,7 +39,8 @@ class GoogleGenAIClassifier(BaseDecisionModel):
     API's `NoulAnswer` confidence, `max(noul, 1 - noul)`, is not kept because it can
     be computed from `noul`.
 
-    Requests always use the Gemini Developer API.
+    Requests use the Gemini Developer API by default. To use Gemini Enterprise Agent
+    Platform, pass a `client` created with `genai.Client(vertexai=True, ...)`.
 
     Strings are sent as-is. Any other state, such as JSON objects, arrays, or LangChain
     messages, is sent as JSON text, with messages converted to role/content objects.
@@ -255,13 +256,16 @@ class GoogleGenAIClassifier(BaseDecisionModel):
         return self._parse_response(response)
 
     def _payload(self, state: State, questions: dict[str, Question]) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "model": self.model,
             "input": _to_decision_input(state),
             "questions": _to_decision_questions(questions),
-            # google-genai defaults to `v1`, where the Decisions API is not served.
-            "api_version": "v1beta",
         }
+        if not self._client.vertexai:
+            # On the Developer API, google-genai defaults to `v1`, where the Decisions
+            # API is not served. On Agent Platform, it picks the right version itself.
+            payload["api_version"] = "v1beta"
+        return payload
 
     def _parse_response(self, response: Any) -> ClassifierResponse:
         body = response.model_dump() if hasattr(response, "model_dump") else response

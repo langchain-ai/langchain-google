@@ -60,8 +60,11 @@ _QUESTIONS: dict[str, Noul | Choice | Score] = {
 }
 
 
-def _classifier(response: dict[str, Any] | None = None) -> GoogleGenAIClassifier:
+def _classifier(
+    response: dict[str, Any] | None = None, *, vertexai: bool = False
+) -> GoogleGenAIClassifier:
     client = MagicMock(spec=genai.Client)
+    client.vertexai = vertexai
     client.decisions = MagicMock()
     client.decisions.create.return_value = response or _RESPONSE
     client.aio.decisions.create = AsyncMock(return_value=response or _RESPONSE)
@@ -115,6 +118,18 @@ async def test_ainvoke_uses_async_client() -> None:
     classifier.client.aio.decisions.create.assert_awaited_once()  # type: ignore[union-attr]
     classifier.client.decisions.create.assert_not_called()  # type: ignore[union-attr]
     assert response.choices["department"].choice == "technical"
+
+
+async def test_agent_platform_client_uses_sdk_api_version() -> None:
+    classifier = _classifier(vertexai=True)
+    request: Any = {"state": "Help!", "questions": _QUESTIONS}
+
+    classifier.invoke(request)
+    await classifier.ainvoke(request)
+
+    client: Any = classifier.client
+    assert "api_version" not in client.decisions.create.call_args.kwargs
+    assert "api_version" not in client.aio.decisions.create.call_args.kwargs
 
 
 def test_sdk_response_objects_are_dumped() -> None:
