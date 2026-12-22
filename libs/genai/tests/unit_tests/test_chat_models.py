@@ -7187,6 +7187,34 @@ def test_kwargs_override_max_output_tokens() -> None:
     assert config.max_output_tokens == 500
 
 
+def test_kwargs_override_max_tokens_alias() -> None:
+    """Test a call-time `max_tokens` kwarg is taken as `max_output_tokens`.
+
+    `max_tokens` is the constructor alias and the name other providers take per
+    call, so a caller that switches models mid-run (e.g. a fallback) sends it.
+    """
+    llm = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+        max_tokens=100,
+    )
+    msg = HumanMessage(content="test")
+
+    config = llm._prepare_request([msg], max_tokens=500)["config"]
+    assert config.max_output_tokens == 500
+    assert llm._get_ls_params(max_tokens=500)["ls_max_tokens"] == 500
+
+    # `max_output_tokens` wins if both are set
+    config = llm._prepare_request([msg], max_tokens=500, max_output_tokens=200)[
+        "config"
+    ]
+    assert config.max_output_tokens == 200
+    assert (
+        llm._get_ls_params(max_tokens=500, max_output_tokens=200)["ls_max_tokens"]
+        == 200
+    )
+
+
 def test_kwargs_override_stop() -> None:
     """Test that `stop` can be overridden via kwargs."""
     llm = ChatGoogleGenerativeAI(
