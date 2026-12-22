@@ -107,7 +107,9 @@ _ToolsType = Sequence[_ToolType]
 def _format_json_schema_to_gapic(schema: dict[str, Any]) -> dict[str, Any]:
     converted_schema: dict[str, Any] = {}
     for key, value in schema.items():
-        if key == "definitions":
+        # `$ref`s are already inlined by `dereference_refs`, so the definitions
+        # block (Pydantic v1 `definitions`, v2 `$defs`) is no longer needed.
+        if key in ("definitions", "$defs"):
             continue
         if key == "items":
             if value is not None:
