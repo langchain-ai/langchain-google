@@ -608,6 +608,10 @@ class GoogleAPIError(ServerError, ModelAPIError):
     """Google server error classified as a LangChain model error."""
 
 
+class GoogleMalformedResponseError(ChatGoogleGenerativeAIError, ModelAPIError):
+    """Google malformed response error classified as a retryable model error."""
+
+
 class GoogleInteractionsContextOverflowError(
     GoogleContextOverflowError, ChatGoogleGenerativeAIError
 ):
@@ -3425,6 +3429,23 @@ def _prompt_was_blocked(feedback: Any) -> bool:
     """Return whether Gemini blocked the prompt itself."""
     reason = getattr(feedback, "block_reason", None)
     return reason is not None and reason != BlockedReason.BLOCKED_REASON_UNSPECIFIED
+
+
+def _get_malformed_finish_reason(
+    response: GenerateContentResponse,
+) -> str | None:
+    """Return a malformed finish reason, if present."""
+    malformed_reasons = {
+        "MALFORMED_RESPONSE",
+        "MALFORMED_FUNCTION_CALL",
+    }
+
+    for candidate in response.candidates or []:
+        finish_reason = candidate.finish_reason
+        if finish_reason and getattr(finish_reason, "name", None) in malformed_reasons:
+            return finish_reason.name
+
+    return None
 
 
 def _response_to_result(
@@ -6256,6 +6277,10 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         except ServerError as e:
             _handle_server_error(e)
 
+        if malformed_reason := _get_malformed_finish_reason(response):
+            message = f"Gemini returned a malformed response: {malformed_reason}"
+            raise GoogleMalformedResponseError(message)
+
         return _response_to_result(response)
 
     async def _agenerate(
@@ -6317,6 +6342,10 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             _handle_client_error(e, request)
         except ServerError as e:
             _handle_server_error(e)
+
+        if malformed_reason := _get_malformed_finish_reason(response):
+            message = f"Gemini returned a malformed response: {malformed_reason}"
+            raise GoogleMalformedResponseError(message)
 
         return _response_to_result(response)
 
@@ -6400,6 +6429,11 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             if run_manager:
                 run_manager.on_llm_new_token(gen.text, chunk=gen)
             yield gen
+            if malformed_reason := _get_malformed_finish_reason(chunk):
+                error_message = (
+                    f"Gemini returned a malformed response: {malformed_reason}"
+                )
+                raise GoogleMalformedResponseError(error_message)
 
     async def _astream(
         self,
@@ -6486,6 +6520,12 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                 if run_manager:
                     await run_manager.on_llm_new_token(gen.text, chunk=gen)
                 yield gen
+
+                if malformed_reason := _get_malformed_finish_reason(chunk):
+                    error_message = (
+                        f"Gemini returned a malformed response: {malformed_reason}"
+                    )
+                    raise GoogleMalformedResponseError(error_message)
 
     def get_num_tokens(self, text: str) -> int:
         """Get the number of tokens present in the text. Uses the model's tokenizer.
