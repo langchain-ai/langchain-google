@@ -3138,13 +3138,21 @@ def _parse_response_candidate(
     effective_model_name = model_name_for_content or model_name
 
     parts = response_candidate.content.parts or [] if response_candidate.content else []
+    last_text_part_idx = -1
+    if not streaming:
+        for idx in range(len(parts) - 1, -1, -1):
+            part_ = parts[idx]
+            if not getattr(part_, "thought", False) and getattr(part_, "text", None):
+                last_text_part_idx = idx
+                break
+
     for i, part in enumerate(parts):
         text: str | None = None
         try:
             if hasattr(part, "text") and part.text is not None:
                 text = part.text
-                # Remove erroneous newline character if present
-                if not streaming:
+                # Remove erroneous trailing newline character from the final text part
+                if not streaming and i == last_text_part_idx:
                     text = text.rstrip("\n")
         except AttributeError:
             pass
