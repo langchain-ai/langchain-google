@@ -18,6 +18,8 @@ from google.genai.types import (
     Blob,
     Candidate,
     Content,
+    DocumentMetadata,
+    DocumentMetadataContentLayer,
     FinishReason,
     FunctionCall,
     FunctionResponse,
@@ -9454,6 +9456,68 @@ def test_media_processing_omitted_leaves_field_unset() -> None:
     parts = _convert_to_parts([_video_media_block()], model=_AGENTIC_MODEL)
 
     assert parts[0].media_processing is None
+
+
+# --- Document preprocessing (per-part `document_metadata`) ---
+
+_DOCUMENT_MODEL = "gemini-helium"
+
+_PDF_BASE64 = base64.b64encode(b"%PDF-1.7 fake").decode()
+
+_PAGE_IMAGE_AND_TEXT = {
+    "start_page": 2,
+    "end_page": 5,
+    "content_layers": ["PAGE_IMAGE", "PAGE_TEXT"],
+}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "type": "file",
+            "source_type": "base64",
+            "mime_type": "application/pdf",
+            "data": _PDF_BASE64,
+        },
+        {"type": "file", "base64": _PDF_BASE64, "mime_type": "application/pdf"},
+        {"type": "media", "data": _PDF_BASE64, "mime_type": "application/pdf"},
+        {
+            "type": "media",
+            "file_uri": "https://example.invalid/files/report",
+            "mime_type": "application/pdf",
+        },
+        {
+            "type": "file",
+            "file_id": "https://example.invalid/files/report",
+            "mime_type": "application/pdf",
+        },
+    ],
+)
+def test_document_metadata_reaches_part(block: dict[str, Any]) -> None:
+    """`document_metadata` reaches the part for each document block shape."""
+    block = {**block, "document_metadata": _PAGE_IMAGE_AND_TEXT}
+
+    parts = _convert_to_parts([block], model=_DOCUMENT_MODEL)
+
+    assert len(parts) == 1
+    assert parts[0].document_metadata == DocumentMetadata(
+        start_page=2,
+        end_page=5,
+        content_layers=[
+            DocumentMetadataContentLayer.PAGE_IMAGE,
+            DocumentMetadataContentLayer.PAGE_TEXT,
+        ],
+    )
+
+
+def test_document_metadata_omitted_leaves_field_unset() -> None:
+    """Blocks without `document_metadata` keep the API's default preprocessing."""
+    block = {"type": "file", "base64": _PDF_BASE64, "mime_type": "application/pdf"}
+
+    parts = _convert_to_parts([block], model=_DOCUMENT_MODEL)
+
+    assert parts[0].document_metadata is None
 
 
 def _agentic_candidate() -> Candidate:
