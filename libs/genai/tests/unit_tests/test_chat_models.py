@@ -1473,6 +1473,144 @@ def test_parse_response_candidate_includes_model_name() -> None:
     assert "model_name" not in result.response_metadata
 
 
+def test_parse_response_candidate_preserves_internal_newlines_across_parts() -> None:
+    """Test line breaks between split text parts are preserved when not streaming."""
+    reply = GenerateContentResponse(
+        model_version=MODEL_NAME,
+        candidates=[
+            Candidate(
+                finish_reason=FinishReason.STOP,
+                content=Content(
+                    role="model",
+                    parts=[
+                        Part(text="x,y\n"),
+                        Part(text="1,2\n"),
+                        Part(text="3,4"),
+                    ],
+                ),
+            )
+        ],
+    )
+
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, api_key=SecretStr(FAKE_API_KEY))
+    assert llm.client is not None
+    with patch.object(llm.client.models, "generate_content", return_value=reply):
+        invoked = str(llm.invoke("Return the CSV.").text)
+    with patch.object(
+        llm.client.models, "generate_content_stream", return_value=iter([reply])
+    ):
+        streamed = "".join(str(chunk.text) for chunk in llm.stream("Return the CSV."))
+
+    assert invoked == "x,y\n1,2\n3,4"
+    assert invoked == streamed
+
+    # Also verify string-content format (pre-Gemini 3 models)
+    assert reply.candidates is not None
+    pre_gemini3 = _parse_response_candidate(
+        reply.candidates[0], model_name="gemini-2.5-flash"
+    )
+    assert pre_gemini3.content == ["x,y\n", "1,2\n", "3,4"]
+    assert pre_gemini3.text == "x,y\n1,2\n3,4"
+
+
+def test_parse_response_candidate_strips_trailing_newline_only_on_last_text_part() -> (
+    None
+):
+    """Test non-streamed parsing strips trailing newlines only on the last part."""
+    single_candidate = Candidate(
+        content=Content(role="model", parts=[Part(text="Hello\n")]),
+        finish_reason=FinishReason.STOP,
+    )
+    assert _parse_response_candidate(single_candidate).text == "Hello"
+
+    multi_candidate = Candidate(
+        content=Content(
+            role="model",
+            parts=[
+                Part(text="x,y\n"),
+                Part(text="1,2\n"),
+                Part(text="3,4\n"),
+            ],
+        ),
+        finish_reason=FinishReason.STOP,
+    )
+    non_streamed = _parse_response_candidate(multi_candidate, model_name=MODEL_NAME)
+    assert non_streamed.text == "x,y\n1,2\n3,4"
+
+    streamed = _parse_response_candidate(
+        multi_candidate, streaming=True, model_name=MODEL_NAME
+    )
+    assert streamed.text == "x,y\n1,2\n3,4\n"
+
+
+def test_parse_response_candidate_strips_last_non_thought_text_part() -> None:
+    """Test trailing newline stripping with thought, tool call, and empty parts."""
+    with_leading_thought = Candidate(
+        content=Content(
+            role="model",
+            parts=[
+                Part(text="plan\n", thought=True),
+                Part(text="line1\n"),
+                Part(text="line2\n"),
+            ],
+        ),
+        finish_reason=FinishReason.STOP,
+    )
+    msg = _parse_response_candidate(with_leading_thought, model_name=MODEL_NAME)
+    assert msg.content == [
+        {"type": "thinking", "thinking": "plan\n"},
+        {"type": "text", "text": "line1\n"},
+        {"type": "text", "text": "line2"},
+    ]
+
+    with_trailing_thought = Candidate(
+        content=Content(
+            role="model",
+            parts=[
+                Part(text="line1\n"),
+                Part(text="line2\n"),
+                Part(text="afterthought\n", thought=True),
+            ],
+        ),
+        finish_reason=FinishReason.STOP,
+    )
+    msg = _parse_response_candidate(with_trailing_thought, model_name=MODEL_NAME)
+    assert msg.content == [
+        {"type": "text", "text": "line1\n"},
+        {"type": "text", "text": "line2"},
+        {"type": "thinking", "thinking": "afterthought\n"},
+    ]
+
+    with_trailing_function_call = Candidate(
+        content=Content(
+            role="model",
+            parts=[
+                Part(text="line1\n"),
+                Part(text="line2\n"),
+                Part(function_call=FunctionCall(name="get_weather", args={})),
+            ],
+        ),
+        finish_reason=FinishReason.STOP,
+    )
+    msg = _parse_response_candidate(with_trailing_function_call, model_name=MODEL_NAME)
+    assert msg.text == "line1\nline2"
+    assert len(msg.tool_calls) == 1
+
+    with_trailing_empty_sig_part = Candidate(
+        content=Content(
+            role="model",
+            parts=[
+                Part(text="line1\n"),
+                Part(text="line2\n"),
+                Part(text="", thought_signature=b"sig"),
+            ],
+        ),
+        finish_reason=FinishReason.STOP,
+    )
+    msg = _parse_response_candidate(with_trailing_empty_sig_part, model_name=MODEL_NAME)
+    assert msg.text == "line1\nline2"
+
+
 def test_streaming_chunk_concatenation_no_model_name_duplication() -> None:
     """Test that `model_name` is not duplicated when streaming chunks are concatenated.
 
