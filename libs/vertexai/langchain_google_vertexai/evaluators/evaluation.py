@@ -146,9 +146,12 @@ class _EvaluatorBase(ABC):
         self, metric: str, project_id: str, location: str = "us-central1"
     ) -> None:
         self._metric = metric
-        client_options = ClientOptions(
-            api_endpoint=f"{location}-{constants.PREDICTION_API_BASE_PATH}"
+        api_endpoint = (
+            constants.PREDICTION_API_BASE_PATH
+            if location == "global"
+            else f"{location}-{constants.PREDICTION_API_BASE_PATH}"
         )
+        client_options = ClientOptions(api_endpoint=api_endpoint)
         self._client = EvaluationServiceClient(
             client_options=client_options,
             client_info=get_client_info(module=self._user_agent),

@@ -71,3 +71,10 @@ mid_conversation_tools = true
 temperature = false
 reasoning_effort_levels = ["low", "medium", "high", "xhigh"]
 reasoning_effort_default = "high"
+
+[overrides."gemini-helium"]
+mid_conversation_system_messages = true
+mid_conversation_tools = true
+temperature = false
+reasoning_effort_levels = ["minimal", "low", "medium", "high", "xhigh"]
+reasoning_effort_default = "high"

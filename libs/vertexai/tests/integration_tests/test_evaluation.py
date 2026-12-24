@@ -32,7 +32,7 @@ def test_evaluate() -> None:
 @pytest.mark.flaky(retries=3)
 def test_evaluate_strings() -> None:
     evaluator = VertexStringEvaluator(
-        metric="safety", project_id=os.environ["PROJECT_ID"]
+        metric="safety", project_id=os.environ["PROJECT_ID"], location="global"
     )
     result = evaluator._evaluate_strings(prediction="This is a test")
     assert isinstance(result, dict)
@@ -44,7 +44,9 @@ def test_evaluate_strings() -> None:
 @pytest.mark.flaky(retries=3)
 async def test_aevaluate_strings() -> None:
     evaluator = VertexStringEvaluator(
-        metric="question_answering_quality", project_id=os.environ["PROJECT_ID"]
+        metric="question_answering_quality",
+        project_id=os.environ["PROJECT_ID"],
+        location="global",
     )
     result = await evaluator._aevaluate_strings(
         prediction="London",
