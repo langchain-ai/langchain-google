@@ -9381,6 +9381,25 @@ def test_provider_resolved_uri_carries_media_processing() -> None:
     assert parts[0].media_processing == MediaProcessing.AGENTIC
 
 
+@pytest.mark.parametrize(
+    ("block", "expected_mime_type"),
+    [
+        ({"url": "gs://bucket/a.png"}, "image/png"),
+        ({"url": "gs://bucket/a.png", "mime_type": "image/webp"}, "image/webp"),
+        ({"url": "gs://bucket/blob"}, None),
+        ({"url": _YOUTUBE_URL}, None),
+    ],
+)
+def test_provider_resolved_uri_mime_type(
+    block: dict[str, Any], expected_mime_type: str | None
+) -> None:
+    """A missing MIME type is guessed from the URI; Vertex AI requires it for GCS."""
+    parts = _convert_to_parts([{"type": "image", **block}], model=_AGENTIC_MODEL)
+
+    assert parts[0].file_data is not None
+    assert parts[0].file_data.mime_type == expected_mime_type
+
+
 def test_other_urls_are_still_downloaded_inline() -> None:
     """Arbitrary URLs keep the existing download-and-inline behavior."""
     block = {"type": "image", "url": "https://example.invalid/cat.jpg"}
