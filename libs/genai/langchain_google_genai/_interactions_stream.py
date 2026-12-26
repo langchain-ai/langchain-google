@@ -59,6 +59,7 @@ from langchain_google_genai.chat_models import (
     _HTTPX_HTTP_ERRORS,
     _HTTPX_TIMEOUT_ERRORS,
     _INTERACTIONS_CATCHABLE_ERRORS,
+    _INTERACTIONS_CONNECTION_ERRORS,
     GoogleConnectionError,
     GoogleInteractionsAPIError,
     GoogleTimeoutError,
@@ -453,6 +454,11 @@ class _InteractionsStreamProcessor:
     def interaction_id(self) -> str | None:
         """Return the latest non-empty interaction ID observed on the stream."""
         return self._interaction_id
+
+    @property
+    def has_continued(self) -> bool:
+        """Return True once client-side continuation has started another hop."""
+        return self._hop_index > 0
 
     @property
     def is_non_terminal_eof(self) -> bool:
@@ -1886,6 +1892,58 @@ def _result_to_stream_chunk(result: ChatResult) -> ChatGenerationChunk:
     return ChatGenerationChunk(message=chunk_msg, generation_info=gen_info)
 
 
+def _warn_recovering_stream(
+    exc: BaseException, processor: _InteractionsStreamProcessor
+) -> None:
+    """Log that a dropped stream is being completed from the stored interaction."""
+    logger.warning(
+        "Stream for interaction '%s' was interrupted (%s); polling the stored "
+        "interaction for the rest of the response.",
+        processor.interaction_id,
+        type(exc).__name__,
+    )
+
+
+def _can_recover_dropped_stream(
+    exc: BaseException,
+    processor: _InteractionsStreamProcessor,
+    prep: _InteractionsPreparedRequest,
+) -> bool:
+    """Return True if a stream broken by `exc` may be completed by polling its ID.
+
+    When a connection dies without closing, the server doesn't notice: it finishes
+    and bills a stored interaction, so the rest of the response can be fetched
+    instead of being discarded. When it does notice, it cancels the interaction, and
+    `_raise_if_not_recovered` raises the original error.
+
+    Args:
+        exc: Exception raised while iterating SSE events.
+        processor: Stream processor holding what has arrived so far.
+        prep: Prepared request the stream was created from.
+
+    Returns:
+        True for a connection error or timeout on a stored, still running
+        interaction. False once client-side continuation has started a second hop,
+        whose interaction holds only part of the streamed output.
+    """
+    return (
+        isinstance(exc, _INTERACTIONS_CONNECTION_ERRORS)
+        and prep.poll
+        and (prep.background or prep.requested_store)
+        and processor.interaction_id is not None
+        and processor.is_non_terminal_eof
+        and not processor.has_continued
+    )
+
+
+def _raise_if_not_recovered(
+    dropped: BaseException | None, polled: Any, model_name: str
+) -> None:
+    """Raise the connection error if the interaction ended without a response."""
+    if dropped is not None and _get_field(polled, "status") in ("failed", "cancelled"):
+        _handle_midstream_transport_error(dropped, model_name)
+
+
 def _handle_midstream_transport_error(exc: BaseException, model_name: str) -> None:
     """Classify transport/SDK exceptions raised during SSE event iteration."""
     if isinstance(exc, _INTERACTIONS_CATCHABLE_ERRORS):
@@ -2140,12 +2198,17 @@ def stream_interactions(
             include_system_in_hash=prep.include_system_in_hash,
         )
         iterator = iter(raw_stream)
+        dropped: BaseException | None = None
         while True:
             try:
                 event = next(iterator)
             except StopIteration:
                 break
             except Exception as exc:
+                if _can_recover_dropped_stream(exc, processor, prep):
+                    _warn_recovering_stream(exc, processor)
+                    dropped = exc
+                    break
                 _handle_midstream_transport_error(exc, prep.target_name)
                 raise  # pragma: no cover
 
@@ -2164,6 +2227,7 @@ def stream_interactions(
                     prep,
                     run_manager,
                 )
+                _raise_if_not_recovered(dropped, polled_s, prep.target_name)
                 eof_chunks = processor.reconcile_polled_interaction(polled_s)
             else:
                 eof_chunks = processor.finalize_eof()
@@ -2363,6 +2427,7 @@ async def astream_interactions(
             include_system_in_hash=prep.include_system_in_hash,
         )
         aiterator = raw_stream.__aiter__()
+        dropped: BaseException | None = None
         while True:
             try:
                 if chunk_timeout_s is not None:
@@ -2374,6 +2439,10 @@ async def astream_interactions(
             except StopAsyncIteration:
                 break
             except TimeoutError as exc:
+                if _can_recover_dropped_stream(exc, processor, prep):
+                    _warn_recovering_stream(exc, processor)
+                    dropped = exc
+                    break
                 if type(exc) is not TimeoutError and (
                     isinstance(exc, _INTERACTIONS_CATCHABLE_ERRORS)
                     or isinstance(exc, _HTTPX_TIMEOUT_ERRORS)
@@ -2385,6 +2454,10 @@ async def astream_interactions(
                 )
                 raise GoogleTimeoutError(msg) from exc
             except Exception as exc:
+                if _can_recover_dropped_stream(exc, processor, prep):
+                    _warn_recovering_stream(exc, processor)
+                    dropped = exc
+                    break
                 _handle_midstream_transport_error(exc, prep.target_name)
                 raise  # pragma: no cover
 
@@ -2403,6 +2476,7 @@ async def astream_interactions(
                     prep,
                     run_manager,
                 )
+                _raise_if_not_recovered(dropped, polled_a, prep.target_name)
                 eof_chunks_a = processor.reconcile_polled_interaction(polled_a)
             else:
                 eof_chunks_a = processor.finalize_eof()
