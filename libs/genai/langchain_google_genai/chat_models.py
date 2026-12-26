@@ -700,6 +700,15 @@ _INTERACTIONS_CATCHABLE_ERRORS: tuple[type[BaseException], ...] = (
 )
 """SDK exception classes intercepted and classified by Interactions helpers."""
 
+_INTERACTIONS_CONNECTION_ERRORS: tuple[type[BaseException], ...] = (
+    TimeoutError,
+    *_HTTPX_TIMEOUT_ERRORS,
+    *_HTTPX_HTTP_ERRORS,
+    _InteractionsAPIConnectionError,
+    _InteractionsAPITimeoutError,
+)
+"""Exceptions that mean a connection was lost, not that a request was refused."""
+
 _INTERACTIONS_ONLY_TOOL_TYPES = frozenset({"file_search", "mcp_server", "retrieval"})
 """Interactions tool `type` tags that trigger automatic routing."""
 
