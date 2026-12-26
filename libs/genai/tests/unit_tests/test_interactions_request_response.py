@@ -54,6 +54,7 @@ from langchain_google_genai._interactions_request import (
 )
 from langchain_google_genai._interactions_response import (
     _interaction_to_result,
+    _parse_text_annotations,
     _parse_usage_metadata,
     _utf8_byte_offsets_to_char_offsets,
 )
@@ -1268,6 +1269,40 @@ def test_multimodal_image_and_tts_response_formats() -> None:
 # ---------------------------------------------------------------------------
 # 5. Response parsing, UTF-8 citations, parsed Pydantic, errors, polling
 # ---------------------------------------------------------------------------
+
+
+def test_citation_offsets_share_one_encoding_and_keep_annotation_order() -> None:
+    encodings = 0
+
+    class CountingText(str):
+        __slots__ = ()
+
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            nonlocal encodings
+            encodings += 1
+            return super().encode(encoding, errors)
+
+    text = CountingText("A🏆日B")
+    # Byte boundaries are 0, 1, 5, 8, 9. The spans overlap and arrive out of order.
+    citations = _parse_text_annotations(
+        text,
+        [
+            {"type": "url_citation", "start_index": 5, "end_index": 99},
+            {"type": "file_citation", "start_index": 1, "end_index": 8},
+            {"type": "place_citation", "start_index": -1, "end_index": 3},
+            {"type": "url_citation", "start_index": 5, "end_index": 1},
+        ],
+        chunk_index_map={},
+        grounding_chunks=[],
+        grounding_supports=[],
+    )
+    assert [(c["start_index"], c["end_index"], c["cited_text"]) for c in citations] == [
+        (2, 4, "日B"),
+        (1, 3, "🏆日"),
+        (0, 1, "A"),
+        (2, 2, ""),
+    ]
+    assert encodings <= 1
 
 
 def test_utf8_citation_offsets_grounding_usage_and_parsed_pydantic() -> None:
