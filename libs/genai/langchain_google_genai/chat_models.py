@@ -1986,7 +1986,9 @@ def _convert_to_parts(
                     if resolved_uri is not None:
                         part_kwargs = {
                             "file_data": FileData(
-                                file_uri=resolved_uri, mime_type=part.get("mime_type")
+                                file_uri=resolved_uri,
+                                mime_type=part.get("mime_type")
+                                or mimetypes.guess_type(resolved_uri)[0],
                             )
                         }
                         bytes_ = b""
