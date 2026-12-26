@@ -47,6 +47,7 @@ from langchain_google_vertexai._client_utils import (
     _get_async_prediction_client,
     _get_client_options,
     _get_prediction_client,
+    _resolve_langsmith_gateway,
 )
 from langchain_google_vertexai._utils import (
     get_client_info,
@@ -97,7 +98,7 @@ class _VertexAIBase(BaseModel):
     full_model_name: str | None = Field(default=None, exclude=True)
     """The full name of the model's endpoint."""
 
-    client_options: ClientOptions | None = Field(default=None, exclude=True)
+    client_options: ClientOptions | None = Field(default=None, exclude=True, repr=False)
 
     api_endpoint: str | None = Field(default=None, alias="base_url")
     """Desired API endpoint, e.g., `us-central1-aiplatform.googleapis.com`."""
@@ -136,6 +137,9 @@ class _VertexAIBase(BaseModel):
         protected_namespaces=(),
     )
 
+    _supports_langsmith_gateway: ClassVar[bool] = False
+    """Whether `LANGSMITH_GATEWAY` can route this model through the gateway."""
+
     @model_validator(mode="before")
     @classmethod
     def validate_params_base(cls, values: dict) -> Any:
@@ -145,7 +149,16 @@ class _VertexAIBase(BaseModel):
             values["api_transport"] = initializer.global_config._api_transport
         if "location" not in values:
             values["location"] = initializer.global_config.location
-        if values.get("api_endpoint") or values.get("base_url"):
+        gateway = (
+            _resolve_langsmith_gateway(values)
+            if cls._supports_langsmith_gateway
+            else None
+        )
+        api_key = None
+        api_endpoint: str | None
+        if gateway is not None:
+            api_endpoint, api_key = gateway
+        elif values.get("api_endpoint") or values.get("base_url"):
             api_endpoint = values.get("api_endpoint", values.get("base_url"))
         else:
             location = values.get("location", cls.model_fields["location"].default)
@@ -156,6 +169,7 @@ class _VertexAIBase(BaseModel):
         values["client_options"] = _get_client_options(
             api_endpoint=api_endpoint,
             cert_source=values.get("client_cert_source"),
+            api_key=api_key,
         )
         additional_headers = values.get("additional_headers") or {}
         values["default_metadata"] = tuple(additional_headers.items())
@@ -166,9 +180,19 @@ class _VertexAIBase(BaseModel):
         if self.project is None:
             if self.credentials and hasattr(self.credentials, "project_id"):
                 self.project = self.credentials.project_id
-            else:
+            elif not self._via_langsmith_gateway:
                 self.project = initializer.global_config.project
         return self
+
+    @property
+    def _via_langsmith_gateway(self) -> bool:
+        """Whether requests go to the LangSmith gateway instead of Google."""
+        return getattr(self.client_options, "api_key", None) is not None
+
+    @property
+    def _effective_transport(self) -> str | None:
+        # The gateway is an HTTPS URL with a path prefix, which only REST supports.
+        return "rest" if self._via_langsmith_gateway else self.api_transport
 
     @property
     def prediction_client(
@@ -180,7 +204,7 @@ class _VertexAIBase(BaseModel):
                 endpoint_version=self.endpoint_version,
                 credentials=self.credentials,
                 client_options=self.client_options,
-                transport=self.api_transport,
+                transport=self._effective_transport,
                 user_agent=self._user_agent,
             )
         return self.client
@@ -195,7 +219,7 @@ class _VertexAIBase(BaseModel):
                 endpoint_version=self.endpoint_version,
                 credentials=self.credentials,
                 client_options=cast("ClientOptions", self.client_options),
-                transport=self.api_transport,
+                transport=self._effective_transport,
                 user_agent=self._user_agent,
             )
         return self.async_client
