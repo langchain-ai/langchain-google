@@ -1683,9 +1683,14 @@ def _check_web_search_output(message: AIMessage, output_version: str) -> None:
     assert text_block is not None
 
     if output_version == "v1":
-        text_blocks = [block for block in message.content if block["type"] == "text"]  # type: ignore[misc,index]
-        assert len(text_blocks) == 1
-        v1_text_block: TextContentBlock = text_blocks[0]
+        # Gemini can end with an empty text block that only holds a thought signature
+        v1_text_blocks = [
+            cast("TextContentBlock", block)
+            for block in message.content
+            if isinstance(block, dict) and block["type"] == "text" and block["text"]
+        ]
+        assert len(v1_text_blocks) == 1
+        v1_text_block = v1_text_blocks[0]
         assert v1_text_block.get("annotations")
 
 
@@ -1853,10 +1858,10 @@ def test_structured_output_with_google_search(
     3. Include grounding metadata from the search
     """
 
-    class MatchResult(BaseModel):
-        winner: str
-        final_match_score: str
-        scorers: list[str]
+    class NewsStory(BaseModel):
+        headline: str
+        source: str
+        key_points: list[str]
 
     llm = ChatGoogleGenerativeAI(model=_PRO_MODEL, **backend_config)
 
@@ -1864,12 +1869,13 @@ def test_structured_output_with_google_search(
     llm_with_search = llm.bind(
         tools=[{"google_search": {}}, {"url_context": {}}],
         response_mime_type="application/json",
-        response_schema=MatchResult.model_json_schema(),
+        response_schema=NewsStory.model_json_schema(),
     )
 
+    # Ask about today: the model skips the search if it already knows the answer
     prompt = (
-        "Use the google_search tool to find all details for the latest Euro "
-        "championship final match. Always call google_search before responding."
+        "Use the google_search tool to find today's top world news story. Always "
+        "call google_search before responding."
     )
 
     if use_streaming:
@@ -1914,13 +1920,10 @@ def test_structured_output_with_google_search(
         text_content = text_content.removeprefix("```\n").removesuffix("```").strip()
 
     # Verify structured output can be parsed
-    result = MatchResult.model_validate_json(text_content)
-    assert isinstance(result, MatchResult)
-    assert isinstance(result.winner, str)
-    assert len(result.winner) > 0
-    assert isinstance(result.final_match_score, str)
-    assert len(result.final_match_score) > 0
-    assert isinstance(result.scorers, list)
+    result = NewsStory.model_validate_json(text_content)
+    assert len(result.headline) > 0
+    assert len(result.source) > 0
+    assert len(result.key_points) > 0
 
     # Verify grounding metadata is present (indicating search was used)
     assert "grounding_metadata" in response.response_metadata

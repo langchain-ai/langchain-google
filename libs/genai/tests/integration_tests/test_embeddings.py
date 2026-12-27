@@ -154,7 +154,8 @@ def test_embed_query_default_dimensionality(backend_config: dict) -> None:
 def test_embed_query_task_type(backend_config: dict) -> None:
     """Test that task_type is accepted via constructor and per-call override.
 
-    Verifies both paths produce identical results for the same task_type.
+    Verifies both paths produce near-identical results for the same task_type. The
+    API can return slightly different values for identical requests.
 
     TODO: Once gemini-embedding-2-preview reaches GA, re-add an assertion that
     different task_types produce different embeddings for the same input. Removed
@@ -175,5 +176,6 @@ def test_embed_query_task_type(backend_config: dict) -> None:
         output_dimensionality=_OUTPUT_DIMENSIONALITY,
     )
 
-    assert emb == emb2
-    assert len(emb) == _OUTPUT_DIMENSIONALITY
+    assert len(emb) == len(emb2) == _OUTPUT_DIMENSIONALITY
+    cosine_similarity = np.dot(emb, emb2) / (np.linalg.norm(emb) * np.linalg.norm(emb2))
+    assert cosine_similarity > 0.99
