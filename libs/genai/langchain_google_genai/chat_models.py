@@ -5404,7 +5404,12 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             ls_model_type="chat",
             ls_temperature=params.get("temperature", self.temperature),
         )
-        if ls_max_tokens := params.get("max_output_tokens", self.max_output_tokens):
+        if ls_max_tokens := kwargs.get(
+            "max_output_tokens",
+            kwargs.get(
+                "max_tokens", params.get("max_output_tokens", self.max_output_tokens)
+            ),
+        ):
             ls_params["ls_max_tokens"] = ls_max_tokens
         if ls_stop := stop or params.get("stop", None):
             ls_params["ls_stop"] = ls_stop
@@ -5727,6 +5732,15 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         # Google's json_schema is inherently strict, so we just consume this.
         kwargs.pop("strict", None)
         kwargs.pop("use_interactions_api", None)
+
+        # `max_tokens` is the constructor alias of `max_output_tokens`
+        # (`Field(alias="max_tokens")`) and the name other providers take per
+        # call. Pydantic aliases don't apply to call-time kwargs, so it's
+        # resolved here too. `max_output_tokens` wins if both are set, as on the
+        # Interactions API path.
+        max_tokens = kwargs.pop("max_tokens", None)
+        if max_tokens is not None:
+            kwargs.setdefault("max_output_tokens", max_tokens)
 
         # Handle OpenAI-style `response_format` kwarg
         # Ref: https://platform.openai.com/docs/guides/structured-outputs
