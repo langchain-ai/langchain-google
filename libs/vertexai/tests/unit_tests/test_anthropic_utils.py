@@ -81,6 +81,101 @@ def test_format_message_anthropic_with_mixed_blocks() -> None:
     }
 
 
+_CACHE_CONTROL = {"type": "ephemeral"}
+
+
+@pytest.mark.parametrize(
+    ("image_block", "expected_source"),
+    [
+        (
+            {"type": "image", "base64": "iVBORw0=", "mime_type": "image/png"},
+            {"type": "base64", "media_type": "image/png", "data": "iVBORw0="},
+        ),
+        (
+            {"type": "image", "url": "https://example.com/cat.png"},
+            {"type": "url", "url": "https://example.com/cat.png"},
+        ),
+        (
+            {"type": "image", "file_id": "file_123"},
+            {"type": "file", "file_id": "file_123"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("location", ["block", "extras", "metadata"])
+@pytest.mark.parametrize("message_kind", ["user", "nested_tool"])
+def test_format_messages_image_block_keeps_cache_control(
+    image_block: dict[str, Any],
+    expected_source: dict[str, Any],
+    location: str,
+    message_kind: str,
+) -> None:
+    """Standard image blocks keep `cache_control` wherever it is set."""
+    if location == "block":
+        block = {**image_block, "cache_control": _CACHE_CONTROL}
+    else:
+        block = {**image_block, location: {"cache_control": _CACHE_CONTROL}}
+    expected = {"type": "image", "source": expected_source}
+    expected["cache_control"] = _CACHE_CONTROL
+
+    if message_kind == "user":
+        message = HumanMessage(content=[block])
+    else:
+        message = HumanMessage(
+            content=[
+                {"type": "tool_result", "tool_use_id": "call_1", "content": [block]}
+            ]
+        )
+    _, (formatted,) = _format_messages_anthropic([message], project=None)
+
+    content = formatted["content"]
+    if message_kind == "nested_tool":
+        content = content[0]["content"]
+    assert content == [expected]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_type", "expected_media_type"),
+    [
+        ("data:image/png;base64,iVBORw0=", "image", "image/png"),
+        ("data:application/pdf;base64,JVBERi0=", "document", "application/pdf"),
+    ],
+)
+def test_format_messages_image_url_block_keeps_cache_control(
+    url: str, expected_type: str, expected_media_type: str
+) -> None:
+    """OpenAI-style `image_url` blocks keep `cache_control`."""
+    message = HumanMessage(
+        content=[
+            {
+                "type": "image_url",
+                "image_url": {"url": url},
+                "cache_control": _CACHE_CONTROL,
+            }
+        ]
+    )
+    _, (formatted,) = _format_messages_anthropic([message], project=None)
+    assert formatted["content"] == [
+        {
+            "type": expected_type,
+            "source": {
+                "type": "base64",
+                "media_type": expected_media_type,
+                "data": url.split(",", 1)[1],
+            },
+            "cache_control": _CACHE_CONTROL,
+        }
+    ]
+
+
+def test_format_messages_image_block_without_cache_control() -> None:
+    """Image blocks without `cache_control` do not gain the key."""
+    message = HumanMessage(
+        content=[{"type": "image", "base64": "iVBORw0=", "mime_type": "image/png"}]
+    )
+    _, (formatted,) = _format_messages_anthropic([message], project=None)
+    assert "cache_control" not in formatted["content"][0]
+
+
 def test_format_messages_anthropic_with_system_cache_control() -> None:
     """Test formatting messages with system message having cache control."""
     messages = [
