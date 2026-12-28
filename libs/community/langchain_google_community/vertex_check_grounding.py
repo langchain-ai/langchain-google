@@ -145,6 +145,7 @@ class VertexAICheckGroundingWrapper(
             citation_threshold=self.citation_threshold,
         )
 
+        valid_documents = [doc for doc in documents if doc.page_content]
         facts = [
             discoveryengine_v1alpha.GroundingFact(
                 fact_text=doc.page_content,
@@ -156,8 +157,7 @@ class VertexAICheckGroundingWrapper(
                     if key not in ["id", "relevance_score"] and value is not None
                 },
             )
-            for doc in documents
-            if doc.page_content  # Only check that page_content is not None or empty
+            for doc in valid_documents
         ]
 
         if not facts:
@@ -183,7 +183,7 @@ class VertexAICheckGroundingWrapper(
         cited_chunks = [
             {
                 "chunk_text": chunk.chunk_text,
-                "source": documents[int(chunk.source)],
+                "source": valid_documents[int(chunk.source)],
             }
             for chunk in response.cited_chunks
         ]

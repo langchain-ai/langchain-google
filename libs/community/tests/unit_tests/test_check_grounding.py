@@ -127,3 +127,27 @@ def test_parse(mock_check_grounding_service_client: Mock) -> None:
             "Ulm, in the Kingdom of Württemberg in the German Empire[0]"
         ),
     )
+
+
+def test_cited_chunk_source_skips_empty_documents(
+    mock_check_grounding_service_client: Mock,
+) -> None:
+    output_parser = VertexAICheckGroundingWrapper(
+        project_id="test-project",
+        client=mock_check_grounding_service_client,
+    )
+    empty_doc = Document(page_content="", metadata={"source": "empty"})
+    valid_doc = Document(
+        page_content="Albert Einstein was born in Ulm.",
+        metadata={"source": "https://en.wikipedia.org/wiki/Albert_Einstein"},
+    )
+    response = output_parser.with_config(
+        configurable={"documents": [empty_doc, valid_doc]}
+    ).invoke("Ulm, in the Kingdom of Württemberg in the German Empire")
+
+    assert response.cited_chunks[0]["source"] is valid_doc
+    sent_request = mock_check_grounding_service_client.check_grounding.call_args.kwargs[
+        "request"
+    ]
+    assert len(sent_request.facts) == 1
+    assert sent_request.facts[0].fact_text == valid_doc.page_content
