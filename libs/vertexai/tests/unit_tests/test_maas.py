@@ -2,6 +2,7 @@ import json
 from typing import Any
 from unittest.mock import ANY, MagicMock, patch
 
+import httpx
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_core.utils.function_calling import convert_to_openai_function
@@ -167,3 +168,80 @@ def test_parse_response() -> None:
             "type": "tool_call",
         }
     ]
+
+
+def _stop_test_llm(handler: Any) -> Any:
+    with patch("langchain_google_vertexai.model_garden_maas._base._get_token") as tok:
+        tok.return_value = "test-token"
+        llm = get_vertex_maas_model(
+            model_name=_MODEL_NAME, location="us-central1", project="test-project"
+        )
+    llm.client = httpx.Client(
+        base_url="https://example.test", transport=httpx.MockTransport(handler)
+    )
+    llm.async_client = httpx.AsyncClient(
+        base_url="https://example.test", transport=httpx.MockTransport(handler)
+    )
+    return llm
+
+
+def _make_recording_handler(sent: list[dict]) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        if body.get("stream"):
+            text = (
+                'data: {"choices":[{"delta":{"role":"assistant","content":"hi"}}]}'
+                "\n\ndata: [DONE]\n\n"
+            )
+            return httpx.Response(
+                200, text=text, headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+                "usage": {},
+            },
+        )
+
+    return handler
+
+
+def test_llama_invoke_sends_stop() -> None:
+    sent: list[dict] = []
+    llm = _stop_test_llm(_make_recording_handler(sent))
+    llm.invoke([HumanMessage("x")], stop=["END"])
+    assert sent[-1]["stop"] == ["END"]
+
+
+def test_llama_stream_sends_stop() -> None:
+    sent: list[dict] = []
+    llm = _stop_test_llm(_make_recording_handler(sent))
+    list(llm.stream([HumanMessage("x")], stop=["END"]))
+    assert sent[-1]["stop"] == ["END"]
+    assert sent[-1]["stream"] is True
+
+
+async def test_llama_ainvoke_sends_stop() -> None:
+    sent: list[dict] = []
+    llm = _stop_test_llm(_make_recording_handler(sent))
+    await llm.ainvoke([HumanMessage("x")], stop=["END"])
+    assert sent[-1]["stop"] == ["END"]
+
+
+async def test_llama_astream_sends_stop() -> None:
+    sent: list[dict] = []
+    llm = _stop_test_llm(_make_recording_handler(sent))
+    _ = [c async for c in llm.astream([HumanMessage("x")], stop=["END"])]
+    assert sent[-1]["stop"] == ["END"]
+    assert sent[-1]["stream"] is True
+
+
+def test_llama_no_stop_key_when_not_given() -> None:
+    sent: list[dict] = []
+    llm = _stop_test_llm(_make_recording_handler(sent))
+    llm.invoke([HumanMessage("x")])
+    list(llm.stream([HumanMessage("x")]))
+    assert len(sent) == 2
+    assert all("stop" not in body for body in sent)

@@ -350,6 +350,8 @@ class VertexModelGardenLlama(_BaseVertexMaasModelGarden, BaseChatModel):
                 )
             )
 
+        if stop:
+            kwargs["stop"] = stop
         converted_messages = self._convert_messages(messages, tools=tools)
 
         response = completion_with_retry(self, messages=converted_messages, **kwargs)
@@ -371,6 +373,8 @@ class VertexModelGardenLlama(_BaseVertexMaasModelGarden, BaseChatModel):
             )
             return await agenerate_from_stream(stream_iter)
 
+        if stop:
+            kwargs["stop"] = stop
         converted_messages = self._convert_messages(messages, tools=tools)
         response = await acompletion_with_retry(
             self, messages=converted_messages, run_manager=run_manager, **kwargs
@@ -455,6 +459,8 @@ class VertexModelGardenLlama(_BaseVertexMaasModelGarden, BaseChatModel):
         tools: list[BaseTool] | None = None,
         **kwargs: Any,
     ) -> Iterator[ChatGenerationChunk]:
+        if stop:
+            kwargs["stop"] = stop
         converted_messages = self._convert_messages(messages, tools=tools)
         params = {**kwargs, "stream": True, "headers_content_type": "text/event-stream"}
 
@@ -480,6 +486,8 @@ class VertexModelGardenLlama(_BaseVertexMaasModelGarden, BaseChatModel):
         tools: list[BaseTool] | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
+        if stop:
+            kwargs["stop"] = stop
         converted_messages = self._convert_messages(messages, tools=tools)
         params = {**kwargs, "stream": True, "headers_content_type": "text/event-stream"}
 
