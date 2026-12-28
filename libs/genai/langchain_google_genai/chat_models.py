@@ -2768,6 +2768,28 @@ def _convert_ai_message_content(
     )
 
 
+def _group_tool_results(
+    messages: Sequence[BaseMessage],
+) -> list[tuple[BaseMessage, list[ToolMessage]]]:
+    """Pair each result with the most recent preceding call with its ID."""
+    turns: list[tuple[BaseMessage, list[ToolMessage]]] = []
+    pending: dict[str, list[ToolMessage]] = {}
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            if (results := pending.pop(message.tool_call_id, None)) is not None:
+                results.append(message)
+            continue
+
+        results = []
+        turns.append((message, results))
+        if isinstance(message, AIMessage):
+            # Parallel calls share a result list so arrival order is preserved.
+            for call in message.tool_calls:
+                if (call_id := call.get("id")) is not None:
+                    pending[call_id] = results
+    return turns
+
+
 def _parse_chat_history(
     input_messages: Sequence[BaseMessage],
     convert_system_message_to_human: bool = False,
@@ -2803,13 +2825,7 @@ def _parse_chat_history(
     formatted_messages: list[Content] = []
 
     system_instruction: Content | None = None
-    messages_without_tool_messages = [
-        message for message in input_messages if not isinstance(message, ToolMessage)
-    ]
-    tool_messages = [
-        message for message in input_messages if isinstance(message, ToolMessage)
-    ]
-    for i, message in enumerate(messages_without_tool_messages):
+    for i, (message, tool_messages) in enumerate(_group_tool_results(input_messages)):
         if isinstance(message, SystemMessage):
             if isinstance(message.content, list) and any(
                 _gemini_system_input_block(block) for block in message.content
