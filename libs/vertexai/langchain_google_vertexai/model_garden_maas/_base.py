@@ -234,33 +234,43 @@ async def acompletion_with_retry(
     return await _completion_with_retry(**kwargs)
 
 
-def completion_with_retry(llm: _BaseVertexMaasModelGarden, **kwargs):
-    if "stream" not in kwargs:
-        kwargs["stream"] = False
-    stream = kwargs["stream"]
+def completion_with_retry(
+    llm: _BaseVertexMaasModelGarden,
+    run_manager: CallbackManagerForLLMRun | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Use tenacity to retry the completion call."""
+    retry_decorator = _create_retry_decorator(llm, run_manager=run_manager)
+
+    @retry_decorator
+    def _completion_with_retry(**kwargs: Any) -> Any:
+        if "stream" not in kwargs:
+            kwargs["stream"] = False
+        stream = kwargs["stream"]
+        if stream:
+            # Llama and Mistral expect different "Content-Type" for streaming
+            headers = {"Accept": "text/event-stream"}
+            if headers_content_type := kwargs.pop("headers_content_type", None):
+                headers["Content-Type"] = headers_content_type
+
+            def iter_sse():
+                with connect_sse(
+                    llm.client,
+                    "POST",
+                    llm._get_url_part(stream=True),
+                    json=kwargs,
+                    headers=headers,
+                ) as event_source:
+                    _raise_on_error(event_source.response)
+                    for event in event_source.iter_sse():
+                        if event.data == "[DONE]":
+                            return
+                        yield event.json()
+
+            return iter_sse()
+        response = llm.client.post(url=llm._get_url_part(), json=kwargs)
+        _raise_on_error(response)
+        return response.json()
+
     kwargs = llm._enrich_params(kwargs)
-
-    if stream:
-        # Llama and Mistral expect different "Content-Type" for streaming
-        headers = {"Accept": "text/event-stream"}
-        if headers_content_type := kwargs.pop("headers_content_type", None):
-            headers["Content-Type"] = headers_content_type
-
-        def iter_sse():
-            with connect_sse(
-                llm.client,
-                "POST",
-                llm._get_url_part(stream=True),
-                json=kwargs,
-                headers=headers,
-            ) as event_source:
-                _raise_on_error(event_source.response)
-                for event in event_source.iter_sse():
-                    if event.data == "[DONE]":
-                        return
-                    yield event.json()
-
-        return iter_sse()
-    response = llm.client.post(url=llm._get_url_part(), json=kwargs)
-    _raise_on_error(response)
-    return response.json()
+    return _completion_with_retry(**kwargs)
