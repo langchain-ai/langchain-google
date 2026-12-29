@@ -73,12 +73,12 @@ def _get_field(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
-def _dump_plain(obj: Any) -> Any:
+def _dump_plain(obj: Any, *, exclude_none: bool = True) -> Any:
     """Convert Pydantic SDK models into plain JSON-compatible structures."""
     if getattr(obj, "is_unknown", False) is True and hasattr(obj, "raw"):
-        return _dump_plain(obj.raw)
+        return _dump_plain(obj.raw, exclude_none=exclude_none)
     if hasattr(obj, "model_dump"):
-        dumped = obj.model_dump(exclude_none=True)
+        dumped = obj.model_dump(exclude_none=exclude_none)
         # Speakeasy `construct_unvalidated` wraps typeless JSON dicts inside a list as
         # the first all-optional `*Content` union arm (e.g. `ImageContent` in 2.25,
         # `AudioContent` in 2.34) with only default `type` + `model_extra` populated.
@@ -96,9 +96,13 @@ def _dump_plain(obj: Any) -> Any:
             dumped.pop("type", None)
         return dumped
     if isinstance(obj, list):
-        return [_dump_plain(x) for x in obj]
+        return [_dump_plain(x, exclude_none=exclude_none) for x in obj]
     if isinstance(obj, Mapping):
-        return {k: _dump_plain(v) for k, v in obj.items() if v is not None}
+        return {
+            k: _dump_plain(v, exclude_none=exclude_none)
+            for k, v in obj.items()
+            if v is not None or not exclude_none
+        }
     return obj
 
 
@@ -613,7 +617,10 @@ def _parse_function_call_step(
             return call_id, None
         clean_args = _convert_integer_like_floats(dict(loaded))
     elif isinstance(raw_args, Mapping):
-        clean_args = _convert_integer_like_floats(_dump_plain(dict(raw_args)))
+        # An explicit null argument can have a different meaning from an omitted key.
+        clean_args = _convert_integer_like_floats(
+            _dump_plain(dict(raw_args), exclude_none=False)
+        )
     else:
         invalid_tool_calls.append(
             invalid_tool_call(

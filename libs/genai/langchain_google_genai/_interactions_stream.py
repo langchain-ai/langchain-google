@@ -1158,7 +1158,9 @@ class _InteractionsStreamProcessor:
                     init_args = raw_a
                     saw_a = True
                 elif isinstance(raw_a, Mapping) and len(raw_a) > 0:
-                    clean_a = _convert_integer_like_floats(_dump_plain(dict(raw_a)))
+                    clean_a = _convert_integer_like_floats(
+                        _dump_plain(dict(raw_a), exclude_none=False)
+                    )
                     init_args = json.dumps(clean_a, ensure_ascii=False)
                     saw_a = True
 
@@ -1750,10 +1752,16 @@ class _InteractionsStreamProcessor:
             previous_interaction_id=self._previous_interaction_id,
         )
         polled_msg = cast("AIMessage", polled_v0.generations[0].message)
-        args_by_id = {call["id"]: call["args"] for call in polled_msg.tool_calls}
+        calls_by_id = {call["id"]: call for call in polled_msg.tool_calls}
         for slot in streamed_calls:
+            polled_call = calls_by_id.get(slot.call_id)
+            if polled_call is not None and polled_call["name"] != slot.name:
+                msg = "Polled function name does not match the streamed call."
+                raise _polled_tool_error(msg)
             flushed.extend(
-                self._finalize_slot(slot, polled_args=args_by_id.get(slot.call_id))
+                self._finalize_slot(
+                    slot, polled_args=polled_call["args"] if polled_call else None
+                )
             )
 
         full_txt = polled_msg.text
@@ -1853,21 +1861,29 @@ def _remaining_tool_arguments(prefix: str, args: dict[str, Any]) -> str:
     """Return only the JSON suffix that can be appended to an emitted tool call."""
     if prefix:
         try:
-            if json.loads(prefix) == args:
+            # Compare as JSON so True and 1 stay distinct, even inside a list.
+            streamed = _convert_integer_like_floats(json.loads(prefix))
+            if json.dumps(streamed, sort_keys=True) == json.dumps(args, sort_keys=True):
                 return ""
         except json.JSONDecodeError:
             pass
 
-    # The stream can use compact JSON while the SDK returns a parsed object.
-    for separators in (None, (",", ":")):
-        encoded = json.dumps(args, ensure_ascii=False, separators=separators)
-        if encoded.startswith(prefix):
-            return encoded[len(prefix) :]
+    # The SDK returns a parsed object, losing whitespace and Unicode escapes.
+    for ensure_ascii in (False, True):
+        for separators in (None, (",", ":")):
+            encoded = json.dumps(args, ensure_ascii=ensure_ascii, separators=separators)
+            if encoded.startswith(prefix):
+                return encoded[len(prefix) :]
 
     # Chunks already yielded cannot be replaced. Do not let a partial JSON
     # parser turn a conflicting prefix into an executable call.
     msg = "Polled function arguments do not match the streamed prefix."
-    raise GoogleInteractionsAPIError(
+    raise _polled_tool_error(msg)
+
+
+def _polled_tool_error(msg: str) -> GoogleInteractionsAPIError:
+    """Report a conflict between emitted chunks and the stored tool call."""
+    return GoogleInteractionsAPIError(
         code=500,
         response_json={"error": {"code": 500, "message": msg, "status": "INTERNAL"}},
         response=None,
