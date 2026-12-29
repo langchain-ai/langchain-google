@@ -3181,6 +3181,85 @@ def test_mixed_file_place_and_url_citations_unary_and_stream_parity(
         )
 
 
+@pytest.mark.parametrize("async_call", [False, True])
+@pytest.mark.parametrize(
+    "prefix", ["", '{"city":"Tok', '{"city": "Tok', '{"city": "Tokyo"}']
+)
+async def test_poll_completes_streamed_tool_arguments(
+    async_call: bool, prefix: str
+) -> None:
+    """An SSE stream can end between a function call's header and its arguments."""
+    ping = {"type": "function_call", "id": "fc_0", "name": "ping", "arguments": {}}
+    call = {"type": "function_call", "id": "fc_1", "name": "weather"}
+    events = [
+        _sse(
+            {
+                "event_type": "interaction.created",
+                "interaction": {
+                    "id": "run_1",
+                    "status": "in_progress",
+                    "model": MODEL_NAME,
+                },
+            }
+        ),
+        _sse({"event_type": "step.start", "index": 0, "step": ping}),
+        _sse({"event_type": "step.stop", "index": 0}),
+        _sse(
+            {
+                "event_type": "step.start",
+                "index": 1,
+                "step": {**call, "arguments": {}},
+            }
+        ),
+    ]
+    if prefix:
+        events.append(
+            _sse(
+                {
+                    "event_type": "step.delta",
+                    "index": 1,
+                    "delta": {"type": "arguments_delta", "arguments": prefix},
+                }
+            )
+        )
+    args = {"city": "Tokyo"}
+    polled = Interaction.model_validate(
+        {
+            "id": "run_1",
+            "model": MODEL_NAME,
+            "status": "requires_action",
+            # The call ID, not the order of polled steps, identifies the slot.
+            "steps": [{**call, "arguments": args}, ping],
+        }
+    )
+    llm, fake, _, _ = _wired_llm(
+        events, get_items=[polled], store=True, polling_interval=0.001
+    )
+    if async_call:
+        chunks = [chunk async for chunk in llm.astream("weather")]
+    else:
+        chunks = list(llm.stream("weather"))
+
+    assert len(fake.get_calls) == 1
+    full = chunks[0]
+    for chunk in chunks[1:]:
+        full = full + chunk
+    assert [(tc["id"], tc["name"], tc["args"]) for tc in full.tool_calls] == [
+        ("fc_0", "ping", {}),
+        ("fc_1", "weather", args),
+    ]
+    assert json.loads(full.additional_kwargs["function_call"]["arguments"]) == args
+    assert not full.invalid_tool_calls
+
+
+@pytest.mark.parametrize("prefix", ['{"city":"Os', '{"city":"Osaka"}'])
+def test_conflicting_polled_tool_arguments_raise(prefix: str) -> None:
+    from langchain_google_genai._interactions_stream import _remaining_tool_arguments
+
+    with pytest.raises(GoogleInteractionsAPIError, match="streamed prefix"):
+        _remaining_tool_arguments(prefix, {"city": "Tokyo"})
+
+
 async def test_premature_sse_eof_polling_status_update_metadata_and_audio_rate() -> (
     None
 ):
