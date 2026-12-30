@@ -1811,6 +1811,19 @@ _PROVIDER_RESOLVED_HOSTS = (
 )
 
 
+# Per-part fields a content block can set, sent to the API as given.
+_PART_PASSTHROUGH_FIELDS = ("media_processing", "document_metadata")
+
+
+def _part_passthrough_fields(block: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the per-part fields the block sets, to pass to `Part` as given.
+
+    `media_processing` chooses how a video is read, and `document_metadata` which
+    pages and content layers of a document are read.
+    """
+    return {field: block[field] for field in _PART_PASSTHROUGH_FIELDS if field in block}
+
+
 def _provider_resolved_uri(block: Mapping[str, Any]) -> str | None:
     """Return a URI Gemini fetches itself, rather than one to download and inline."""
     file_id = block.get("file_id")
@@ -1973,8 +1986,7 @@ def _convert_to_parts(
                             file_uri=part["file_id"], mime_type=mime_type
                         )
                     }
-                    if "media_processing" in part:
-                        file_part_kwargs["media_processing"] = part["media_processing"]
+                    file_part_kwargs.update(_part_passthrough_fields(part))
                     parts.append(Part(**file_part_kwargs))
                 elif is_data_content_block(part):
                     # Handle both legacy LC blocks (with `source_type`) and blocks >= v1
@@ -2050,8 +2062,7 @@ def _convert_to_parts(
                             part_kwargs["media_resolution"] = {
                                 "level": part["media_resolution"]
                             }
-                    if "media_processing" in part:
-                        part_kwargs["media_processing"] = part["media_processing"]
+                    part_kwargs.update(_part_passthrough_fields(part))
                     thought_signature = None
                     if "extras" in part and isinstance(part["extras"], dict):
                         sig = part["extras"].get("signature")
@@ -2145,8 +2156,7 @@ def _convert_to_parts(
                             media_part_kwargs["media_resolution"] = {
                                 "level": part["media_resolution"]
                             }
-                    if "media_processing" in part:
-                        media_part_kwargs["media_processing"] = part["media_processing"]
+                    media_part_kwargs.update(_part_passthrough_fields(part))
                     if "extras" in part and isinstance(part["extras"], dict):
                         sig = part["extras"].get("signature")
                         if isinstance(sig, str):
@@ -4068,6 +4078,30 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                     "source_type": "base64",
                     "mime_type": "application/pdf",
                     "data": pdf_base64,
+                },
+            ]
+        )
+        ai_msg = model.invoke([message])
+        ```
+
+        Set `document_metadata` to choose which pages the model reads and which
+        content layers it receives for each page: rendered page images
+        (`"PAGE_IMAGE"`), extracted text (`"PAGE_TEXT"`), or both. Without it, the
+        API applies the model's default document processing.
+
+        ```python
+        message = HumanMessage(
+            content=[
+                {"type": "text", "text": "list the figures in table 3"},
+                {
+                    "type": "file",
+                    "base64": pdf_base64,
+                    "mime_type": "application/pdf",
+                    "document_metadata": {
+                        "start_page": 2,
+                        "end_page": 5,
+                        "content_layers": ["PAGE_IMAGE", "PAGE_TEXT"],
+                    },
                 },
             ]
         )
