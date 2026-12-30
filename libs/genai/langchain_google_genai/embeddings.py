@@ -326,6 +326,10 @@ class GoogleGenerativeAIEmbeddings(BaseModel, Embeddings):
         """Splits texts in batches based on current maximum batch size and maximum
         tokens per request.
         """
+        if batch_size <= 0:
+            msg = "batch_size must be positive"
+            raise ValueError(msg)
+
         text_index = 0
         texts_len = len(texts)
         batch_token_len = 0
@@ -407,7 +411,7 @@ class GoogleGenerativeAIEmbeddings(BaseModel, Embeddings):
 
         Args:
             texts: The list of strings to embed.
-            batch_size: Batch size of embeddings to send to the model
+            batch_size: Number of texts per batch. Must be positive.
             task_type: [`task_type`](https://ai.google.dev/api/embeddings#tasktype)
             titles: Optional list of titles for texts provided.
 
@@ -528,7 +532,7 @@ class GoogleGenerativeAIEmbeddings(BaseModel, Embeddings):
 
         Args:
             texts: The list of strings to embed.
-            batch_size: The batch size of embeddings to send to the model
+            batch_size: Number of texts per batch. Must be positive.
             task_type: [`task_type`](https://ai.google.dev/api/embeddings#tasktype)
             titles: Optional list of titles for texts provided.
 

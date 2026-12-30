@@ -128,6 +128,19 @@ def test_embed_documents() -> None:
         assert result == [[1.0, 2.0], [3.0, 4.0]]
 
 
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_reject_nonpositive_batch_size(batch_size: int) -> None:
+    # Bound tokenization to one call so a zero-size batch cannot loop forever
+    # if validation regresses.
+    with (
+        patch.object(
+            GoogleGenerativeAIEmbeddings, "_split_by_punctuation", side_effect=[["doc"]]
+        ),
+        pytest.raises(ValueError, match="batch_size must be positive"),
+    ):
+        GoogleGenerativeAIEmbeddings._prepare_batches(["doc"], batch_size)
+
+
 def test_embed_documents_with_numerous_texts() -> None:
     test_corpus_size = 100
     test_batch_size = 20
