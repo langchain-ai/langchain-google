@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from google.api_core import exceptions as core_exceptions  # type: ignore
 from google.auth.credentials import Credentials  # type: ignore
+from google.oauth2 import service_account  # type: ignore
 from langchain_core.callbacks import Callbacks
 from langchain_core.documents import Document
 from langchain_core.documents.compressor import BaseDocumentCompressor
@@ -89,7 +90,9 @@ class VertexAIRank(BaseDocumentCompressor):
         return discoveryengine_v1alpha.RankServiceClient(
             credentials=self.credentials
             or (
-                Credentials.from_service_account_file(self.credentials_path)  # type: ignore[attr-defined]
+                service_account.Credentials.from_service_account_file(
+                    self.credentials_path
+                )
                 if self.credentials_path
                 else None
             ),

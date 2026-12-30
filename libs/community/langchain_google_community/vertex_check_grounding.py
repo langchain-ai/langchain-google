@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from google.api_core import exceptions as core_exceptions  # type: ignore
 from google.auth.credentials import Credentials  # type: ignore
+from google.oauth2 import service_account  # type: ignore
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableConfig, RunnableSerializable
 from pydantic import BaseModel, ConfigDict, Field
@@ -87,7 +88,9 @@ class VertexAICheckGroundingWrapper(
             credentials=(
                 self.credentials
                 or (
-                    Credentials.from_service_account_file(self.credentials_path)  # type: ignore[attr-defined]
+                    service_account.Credentials.from_service_account_file(
+                        self.credentials_path
+                    )
                     if self.credentials_path
                     else None
                 )
