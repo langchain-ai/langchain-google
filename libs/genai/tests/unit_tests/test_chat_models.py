@@ -5674,26 +5674,27 @@ def test_get_ai_message_tool_messages_parts_duplicate_tool_calls() -> None:
     assert result[0].function_response.name == "tool_1"
 
 
-def test_get_ai_message_tool_messages_parts_order_preserved() -> None:
-    """Test `_get_ai_message_tool_messages_parts` preserves order of tool messages."""
+def test_get_ai_message_tool_messages_parts_follow_tool_call_order() -> None:
+    """Results of parallel calls follow the calls, whatever order they arrived in.
+
+    `HumanInTheLoopMiddleware`, for one, adds the result of a rejected call before the
+    approved ones have run.
+    """
     ai_message = AIMessage(
         content="",
         tool_calls=[
-            {"id": "call_1", "name": "tool_1", "args": {"arg1": "value1"}},
-            {"id": "call_2", "name": "tool_2", "args": {"arg2": "value2"}},
+            {"id": "call_1", "name": "refund", "args": {"order": "A1"}},
+            {"id": "call_2", "name": "refund", "args": {"order": "B2"}},
         ],
     )
     tool_messages = [
-        ToolMessage(name="tool_2", content="result_2", tool_call_id="call_2"),
-        ToolMessage(name="tool_1", content="result_1", tool_call_id="call_1"),
+        ToolMessage(name="refund", content="rejected", tool_call_id="call_2"),
+        ToolMessage(name="refund", content="refunded", tool_call_id="call_1"),
     ]
     result = _get_ai_message_tool_messages_parts(tool_messages, ai_message)
-    assert len(result) == 2
-    # Order should be preserved based on tool_messages order, not tool_calls order
-    assert result[0].function_response is not None
-    assert result[0].function_response.name == "tool_2"
-    assert result[1].function_response is not None
-    assert result[1].function_response.name == "tool_1"
+    assert [
+        part.function_response.response for part in result if part.function_response
+    ] == [{"output": "refunded"}, {"output": "rejected"}]
 
 
 def test_get_ai_message_tool_messages_parts_with_name_from_tool_call() -> None:
