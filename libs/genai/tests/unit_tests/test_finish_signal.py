@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from google.genai.types import (
@@ -21,7 +21,10 @@ from langchain_core.exceptions import IncompleteStreamError
 from langchain_core.utils._gateway import langsmith_gateway
 
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_google_genai.chat_models import GoogleInteractionsAPIError
+from langchain_google_genai.chat_models import (
+    GoogleInteractionsAPIError,
+    GoogleMalformedResponseError,
+)
 from tests.unit_tests._fake_interactions import (
     _route_fake_interactions,  # noqa: F401  (autouse fixture)
 )
@@ -57,11 +60,17 @@ BLOCKED = [
 
 @contextmanager
 def _model(
-    responses: list[GenerateContentResponse], **kwargs: Any
+    responses: list[GenerateContentResponse],
+    *,
+    streaming: bool = True,
+    **kwargs: Any,
 ) -> Iterator[ChatGoogleGenerativeAI]:
-    """Yield a streaming model whose SDK client replays `responses`."""
+    """Yield a model whose SDK client replays `responses`."""
     llm = ChatGoogleGenerativeAI(
-        model=MODEL_NAME, google_api_key=FAKE_API_KEY, streaming=True, **kwargs
+        model=MODEL_NAME,
+        google_api_key=FAKE_API_KEY,
+        streaming=streaming,
+        **kwargs,
     )
     assert llm.client is not None
 
@@ -79,7 +88,20 @@ def _model(
             side_effect=lambda **_: iter(responses),
         ),
         patch.object(
-            llm.client.aio.models, "generate_content_stream", side_effect=_astream
+            llm.client.aio.models,
+            "generate_content_stream",
+            side_effect=_astream,
+        ),
+        patch.object(
+            llm.client.models,
+            "generate_content",
+            return_value=responses[0],
+        ),
+        patch.object(
+            llm.client.aio.models,
+            "generate_content",
+            new_callable=AsyncMock,
+            return_value=responses[0],
         ),
     ):
         yield llm
@@ -102,6 +124,14 @@ async def _astream(llm: ChatGoogleGenerativeAI) -> str:
 
 
 async def _ainvoke(llm: ChatGoogleGenerativeAI) -> str:
+    return (await llm.ainvoke("hi")).text
+
+
+def _invoke_non_streaming(llm: ChatGoogleGenerativeAI) -> str:
+    return llm.invoke("hi").text
+
+
+async def _ainvoke_non_streaming(llm: ChatGoogleGenerativeAI) -> str:
     return (await llm.ainvoke("hi")).text
 
 
@@ -161,6 +191,174 @@ async def test_truncated_astream_raises(
 @pytest.mark.parametrize("call", _SYNC_CALLS)
 def test_complete_stream_passes(call: Callable[[ChatGoogleGenerativeAI], str]) -> None:
     assert _call(call, COMPLETE) == "Hello"
+
+
+@pytest.mark.parametrize(
+    "finish_reason",
+    [
+        FinishReason.MALFORMED_RESPONSE,
+        FinishReason.MALFORMED_FUNCTION_CALL,
+    ],
+)
+async def test_malformed_response_raises_async(
+    finish_reason: FinishReason,
+) -> None:
+    response = [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(role="model", parts=[]),
+                    finish_reason=finish_reason,
+                )
+            ]
+        )
+    ]
+
+    with pytest.raises(
+        GoogleMalformedResponseError,
+        match=finish_reason.name,
+    ):
+        await _acall(_ainvoke, response)
+
+
+@pytest.mark.parametrize(
+    "finish_reason",
+    [
+        FinishReason.MALFORMED_RESPONSE,
+        FinishReason.MALFORMED_FUNCTION_CALL,
+    ],
+)
+def test_malformed_stream_raises_after_final_chunk(
+    finish_reason: FinishReason,
+) -> None:
+    with _model([_text("final content", finish_reason)]) as llm:
+        chunks = []
+
+        with pytest.raises(
+            GoogleMalformedResponseError,
+            match=finish_reason.name,
+        ):
+            for chunk in llm.stream("hi"):
+                chunks.append(chunk)  # noqa: PERF402
+
+        assert "".join(chunk.text for chunk in chunks) == "final content"
+
+
+@pytest.mark.parametrize(
+    "finish_reason",
+    [
+        FinishReason.MALFORMED_RESPONSE,
+        FinishReason.MALFORMED_FUNCTION_CALL,
+    ],
+)
+async def test_malformed_astream_raises_after_final_chunk(
+    finish_reason: FinishReason,
+) -> None:
+    with _model([_text("final content", finish_reason)]) as llm:
+        chunks = []
+
+        with pytest.raises(
+            GoogleMalformedResponseError,
+            match=finish_reason.name,
+        ):
+            async for chunk in llm.astream("hi"):
+                chunks.append(chunk)  # noqa: PERF401
+
+        assert "".join(chunk.text for chunk in chunks) == "final content"
+
+
+@pytest.mark.parametrize(
+    "finish_reason",
+    [
+        FinishReason.MALFORMED_RESPONSE,
+        FinishReason.MALFORMED_FUNCTION_CALL,
+    ],
+)
+def test_malformed_response_raises(
+    finish_reason: FinishReason,
+) -> None:
+    response = [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(role="model", parts=[]),
+                    finish_reason=finish_reason,
+                )
+            ]
+        )
+    ]
+
+    with pytest.raises(
+        GoogleMalformedResponseError,
+        match=finish_reason.name,
+    ):
+        _call(_invoke, response)
+
+
+@pytest.mark.parametrize(
+    "finish_reason",
+    [
+        FinishReason.MALFORMED_RESPONSE,
+        FinishReason.MALFORMED_FUNCTION_CALL,
+    ],
+)
+def test_malformed_response_raises_non_streaming(
+    finish_reason: FinishReason,
+) -> None:
+    response = [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(role="model", parts=[]),
+                    finish_reason=finish_reason,
+                )
+            ]
+        )
+    ]
+
+    with (
+        _model(response, streaming=False) as llm,
+        pytest.raises(GoogleMalformedResponseError, match=finish_reason.name),
+    ):
+        _invoke_non_streaming(llm)
+
+
+@pytest.mark.parametrize(
+    "finish_reason",
+    [
+        FinishReason.MALFORMED_RESPONSE,
+        FinishReason.MALFORMED_FUNCTION_CALL,
+    ],
+)
+async def test_malformed_response_raises_async_non_streaming(
+    finish_reason: FinishReason,
+) -> None:
+    response = [
+        GenerateContentResponse(
+            candidates=[
+                Candidate(
+                    content=Content(role="model", parts=[]),
+                    finish_reason=finish_reason,
+                )
+            ]
+        )
+    ]
+
+    with (
+        _model(response, streaming=False) as llm,
+        pytest.raises(GoogleMalformedResponseError, match=finish_reason.name),
+    ):
+        await _ainvoke_non_streaming(llm)
+
+
+def test_valid_response_passes_non_streaming() -> None:
+    with _model([_text("Hello", FinishReason.STOP)], streaming=False) as llm:
+        assert _invoke_non_streaming(llm) == "Hello"
+
+
+async def test_valid_response_passes_async_non_streaming() -> None:
+    with _model([_text("Hello", FinishReason.STOP)], streaming=False) as llm:
+        assert await _ainvoke_non_streaming(llm) == "Hello"
 
 
 @pytest.mark.parametrize("call", _ASYNC_CALLS)
