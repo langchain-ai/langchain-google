@@ -32,6 +32,7 @@ from google.genai.types import (
     ThinkingLevel,
     ToolCall,
     ToolResponse,
+    VideoMetadata,
 )
 from google.genai.types import (
     Outcome as CodeExecutionResultOutcome,
@@ -5120,16 +5121,12 @@ def test_validate_video_metadata_rejects_invalid_offsets(
 
 def test_validate_video_metadata_accepts_pydantic_instance() -> None:
     """`VideoMetadata` instances should validate via attribute access."""
-    from google.genai.types import VideoMetadata
-
     valid = VideoMetadata(start_offset="1s", end_offset="5s")
     _validate_video_metadata(valid)
 
 
 def test_validate_video_metadata_rejects_invalid_pydantic_instance() -> None:
     """Pydantic instances with bad offsets must raise the same clear ValueError."""
-    from google.genai.types import VideoMetadata
-
     bad = VideoMetadata(start_offset="30s", end_offset="5s")
     with pytest.raises(ValueError, match="must not exceed"):
         _validate_video_metadata(bad)
@@ -5137,8 +5134,6 @@ def test_validate_video_metadata_rejects_invalid_pydantic_instance() -> None:
 
 def test_validate_video_metadata_rejects_negative_pydantic_instance() -> None:
     """Negative offsets reach the same guard via the attribute-access path."""
-    from google.genai.types import VideoMetadata
-
     bad = VideoMetadata(start_offset="-1s", end_offset="5s")
     with pytest.raises(ValueError, match="start_offset must be non-negative"):
         _validate_video_metadata(bad)
@@ -5211,6 +5206,124 @@ def test_convert_to_parts_video_metadata_offset_validation() -> None:
     ]
     with pytest.raises(ValueError, match="must not exceed"):
         _convert_to_parts(content)
+
+
+_VIDEO_METADATA = {"fps": 5, "start_offset": "3s", "end_offset": "7s"}
+
+_VIDEO_BLOCK = {
+    "type": "video",
+    "base64": base64.b64encode(b"video").decode(),
+    "mime_type": "video/mp4",
+}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        _VIDEO_BLOCK,
+        {"type": "video", "url": "gs://bucket/v.mp4", "mime_type": "video/mp4"},
+        {"type": "video", "file_id": "files/abc123", "mime_type": "video/mp4"},
+        {"type": "file", "file_id": "files/abc123", "mime_type": "video/mp4"},
+    ],
+    ids=["base64", "url", "video-file-id", "file-file-id"],
+)
+def test_convert_to_parts_standard_block_keeps_video_metadata(
+    block: dict[str, Any],
+) -> None:
+    """Standard blocks keep `video_metadata`, as `media` blocks do."""
+    [part] = _convert_to_parts([{**block, "video_metadata": _VIDEO_METADATA}])
+
+    assert part.video_metadata == VideoMetadata(
+        fps=5, start_offset="3s", end_offset="7s"
+    )
+
+
+@pytest.mark.parametrize(
+    "block",
+    [_VIDEO_BLOCK, {"type": "file", "file_id": "files/abc123"}],
+    ids=["base64", "file-id"],
+)
+def test_convert_to_parts_standard_block_validates_video_metadata(
+    block: dict[str, Any],
+) -> None:
+    """Reversed offsets raise before reaching the API; `None` means unset."""
+    reversed_offsets = {"start_offset": "7s", "end_offset": "3s"}
+    with pytest.raises(ValueError, match="must not exceed"):
+        _convert_to_parts([{**block, "video_metadata": reversed_offsets}])
+
+    [part] = _convert_to_parts([{**block, "video_metadata": None}])
+    assert part.video_metadata is None
+
+
+def test_convert_to_parts_video_metadata_top_level_wins_over_extras() -> None:
+    """The top-level key takes precedence over `extras`."""
+    block = {
+        **_VIDEO_BLOCK,
+        "video_metadata": {"fps": 5},
+        "extras": {"video_metadata": {"fps": 2}},
+    }
+
+    [part] = _convert_to_parts([block])
+
+    assert part.video_metadata == VideoMetadata(fps=5)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        types.create_video_block(
+            base64=_VIDEO_BLOCK["base64"],
+            mime_type="video/mp4",
+            video_metadata=_VIDEO_METADATA,
+        ),
+        {
+            "type": "file",
+            "source_type": "base64",
+            "data": _VIDEO_BLOCK["base64"],
+            "mime_type": "video/mp4",
+            "video_metadata": _VIDEO_METADATA,
+        },
+    ],
+    ids=["create-video-block", "legacy-source-type"],
+)
+def test_invoke_sends_video_metadata_moved_to_extras(block: dict[str, Any]) -> None:
+    """`langchain-core` moves the key into `extras`; it still reaches the API."""
+    llm = ChatGoogleGenerativeAI(model=MODEL_NAME, google_api_key=FAKE_API_KEY)
+    response = GenerateContentResponse(
+        candidates=[
+            Candidate(
+                content=Content(role="model", parts=[Part(text="ok")]),
+                finish_reason=FinishReason.STOP,
+            )
+        ]
+    )
+    assert llm.client is not None
+
+    with patch.object(
+        llm.client.models, "generate_content", return_value=response
+    ) as generate_content:
+        llm.invoke([HumanMessage(content=[block])])
+
+    [part] = generate_content.call_args.kwargs["contents"][0].parts
+    assert part.video_metadata == VideoMetadata(
+        fps=5, start_offset="3s", end_offset="7s"
+    )
+
+
+def test_convert_tool_message_video_block_keeps_video_metadata() -> None:
+    """A tool can return a video with its own frame rate and time range."""
+    message = ToolMessage(
+        content=[{**_VIDEO_BLOCK, "video_metadata": _VIDEO_METADATA}],
+        tool_call_id="1",
+        name="view",
+    )
+
+    video, function_response = _convert_tool_message_to_parts(message)
+
+    assert video.video_metadata == VideoMetadata(
+        fps=5, start_offset="3s", end_offset="7s"
+    )
+    assert function_response.function_response is not None
 
 
 def test_convert_to_parts_executable_code() -> None:
