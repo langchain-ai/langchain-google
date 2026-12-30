@@ -2442,6 +2442,12 @@ def _get_ai_message_tool_messages_parts(
     """
     # We are interested only in the tool messages that are part of the AI message
     tool_calls_ids = {tool_call["id"]: tool_call for tool_call in ai_message.tool_calls}
+    # No call IDs are sent, so Gemini needs the results in the order of the calls. Tool
+    # messages may have arrived in another one.
+    positions = {tool_call_id: i for i, tool_call_id in enumerate(tool_calls_ids)}
+    tool_messages = sorted(
+        tool_messages, key=lambda m: positions.get(m.tool_call_id, len(positions))
+    )
     parts = []
     for _i, message in enumerate(tool_messages):
         if not tool_calls_ids:
