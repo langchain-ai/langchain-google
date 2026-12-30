@@ -1926,6 +1926,32 @@ def _validate_video_metadata(video_metadata: object) -> None:
         raise ValueError(msg)
 
 
+def _standard_block_video_metadata(block: Mapping[str, Any]) -> VideoMetadata | None:
+    """Read `video_metadata` from a standard content block.
+
+    `langchain-core` moves unknown keys into `extras` when it upgrades legacy
+    `source_type` blocks or builds blocks with `create_video_block`, so both places
+    are checked. The top-level key wins.
+
+    Args:
+        block: Standard content block, such as a `video` or `file` block.
+
+    Returns:
+        The validated metadata, or `None` if the block does not set any.
+
+    Raises:
+        ValueError: If the metadata is invalid.
+    """
+    raw = block.get("video_metadata")
+    if raw is None:
+        extras = block.get("extras")
+        raw = extras.get("video_metadata") if isinstance(extras, Mapping) else None
+    if raw is None:
+        return None
+    _validate_video_metadata(raw)
+    return VideoMetadata.model_validate(raw)
+
+
 def _convert_to_parts(
     raw_content: str | Sequence[str | dict],
     model: str | None = None,
@@ -1973,6 +1999,9 @@ def _convert_to_parts(
                             file_uri=part["file_id"], mime_type=mime_type
                         )
                     }
+                    video_metadata = _standard_block_video_metadata(part)
+                    if video_metadata is not None:
+                        file_part_kwargs["video_metadata"] = video_metadata
                     if "media_processing" in part:
                         file_part_kwargs["media_processing"] = part["media_processing"]
                     parts.append(Part(**file_part_kwargs))
@@ -2050,6 +2079,9 @@ def _convert_to_parts(
                             part_kwargs["media_resolution"] = {
                                 "level": part["media_resolution"]
                             }
+                    video_metadata = _standard_block_video_metadata(part)
+                    if video_metadata is not None:
+                        part_kwargs["video_metadata"] = video_metadata
                     if "media_processing" in part:
                         part_kwargs["media_processing"] = part["media_processing"]
                     thought_signature = None
