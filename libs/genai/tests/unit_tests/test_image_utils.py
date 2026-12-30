@@ -1,5 +1,6 @@
 """Tests for the _image_utils module."""
 
+import base64
 from unittest.mock import Mock, call, patch
 
 import pytest
@@ -138,4 +139,27 @@ class TestImageBytesLoader:
 
         assert part.inline_data is not None
         assert part.inline_data.mime_type == "image/png"
+        assert part.file_data is None
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_load_bytes_multiline_base64(self, newline: str) -> None:
+        """Test that load_bytes decodes MIME-wrapped multiline base64 data URIs."""
+        payload = b"0123456789abcdef" * 8  # 128 bytes (> 57-byte first line)
+        encoded = base64.encodebytes(payload).decode().replace("\n", newline)
+        data_uri = f"data:application/pdf;base64,{encoded}"
+
+        assert self.loader.load_bytes(data_uri) == payload
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_load_part_multiline_base64(self, newline: str) -> None:
+        """Test that load_part preserves full bytes for multiline base64 data URIs."""
+        payload = b"%PDF-1.4\n" + b"0123456789abcdef" * 8  # > 57-byte first line
+        encoded = base64.encodebytes(payload).decode().replace("\n", newline)
+        data_uri = f"data:application/pdf;base64,{encoded}"
+
+        part = self.loader.load_part(data_uri)
+
+        assert part.inline_data is not None
+        assert part.inline_data.mime_type == "application/pdf"
+        assert part.inline_data.data == payload
         assert part.file_data is None

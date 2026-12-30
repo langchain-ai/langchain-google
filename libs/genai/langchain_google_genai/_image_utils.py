@@ -195,7 +195,7 @@ class ImageBytesLoader:
         # Pattern captures any mime type: image/jpeg, application/pdf, audio/mp3, etc.
         # Format: data:<mime_type>;base64,<encoded_data>
         pattern = r"data:([^;]+);base64,(.*)"
-        match = re.search(pattern, base64_image)
+        match = re.search(pattern, base64_image, flags=re.DOTALL)
 
         if match is not None:
             # Group 1: mime type (e.g., "image/jpeg", "application/pdf")
