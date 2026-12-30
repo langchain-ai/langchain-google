@@ -15,6 +15,7 @@ from operator import itemgetter
 import uuid
 from typing import (
     Any,
+    ClassVar,
     cast,
     Literal,
     TypedDict,
@@ -68,14 +69,16 @@ from langchain_core.output_parsers.openai_tools import (
 )
 from langchain_core.output_parsers.openai_tools import parse_tool_calls
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from langchain_core.runnables import Runnable, RunnablePassthrough
+from langchain_core.runnables.config import run_in_executor
 from langchain_core.utils import get_pydantic_field_names
 from langchain_core.utils.function_calling import (
     convert_to_json_schema,
     convert_to_openai_tool,
 )
 from langchain_core.utils.pydantic import is_basemodel_subclass
+from langchain_core.utils._gateway import _gateway_headers, _with_gateway_headers
 from langchain_core.utils.utils import _build_model_kwargs
 from vertexai.generative_models import (
     Candidate as VertexCandidate,
@@ -1025,6 +1028,13 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
         - [Credential types](https://cloud.google.com/docs/authentication/application-default-credentials#GAC)
         - `google.auth` [API reference](https://googleapis.dev/python/google-auth/latest/reference/google.auth.html#module-google.auth)
 
+        To route requests through the
+        [LangSmith LLM gateway](https://docs.langchain.com/langsmith/llm-gateway-direct-model-access)
+        instead, set `LANGSMITH_GATEWAY` to `true` or to a gateway URL. The gateway key
+        is read from `LANGSMITH_GATEWAY_API_KEY`, `LANGSMITH_API_KEY`, or
+        `GOOGLE_API_KEY`, and no Google credentials or project are required. An
+        explicit `base_url` or `credentials` takes precedence over `LANGSMITH_GATEWAY`.
+
     Key init args — completion params:
         model: str
             Name of ChatVertexAI model to use. e.g. `'gemini-3.1-flash-lite'`,
@@ -1920,6 +1930,11 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
     model_kwargs: dict[str, Any] = Field(default_factory=dict)
     """Holds any unexpected initialization parameters."""
 
+    _supports_langsmith_gateway: ClassVar[bool] = True
+
+    _langsmith_gateway_headers: dict[str, str] = PrivateAttr(default_factory=dict)
+    """Headers from `langsmith_gateway`, sent by the client but never serialized."""
+
     def __init__(self, *, model_name: str | None = None, **kwargs: Any) -> None:
         """Needed for mypy typing to recognize `model_name` as a valid arg and for arg
         validation.
@@ -1996,16 +2011,27 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             self.full_model_name = _format_model_name(
                 self.tuned_model_name,
                 location=self.location,
-                project=cast("str", self.project),
+                project=self.project,
             )
         else:
             self.full_model_name = _format_model_name(
                 self.model_name,
                 location=self.location,
-                project=cast("str", self.project),
+                project=self.project,
             )
 
+        if self._via_langsmith_gateway:
+            self._langsmith_gateway_headers = _gateway_headers()
         return self
+
+    @property
+    def _request_metadata(self) -> Sequence[tuple[str, str]]:
+        if not self._langsmith_gateway_headers:
+            return self.default_metadata
+        headers = _with_gateway_headers(
+            dict(self.default_metadata), self._langsmith_gateway_headers
+        )
+        return tuple((headers or {}).items())
 
     @model_validator(mode="after")
     def _set_model_profile(self) -> Self:
@@ -2406,6 +2432,9 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             or "/cachedContents/" in cached_content
         ):
             return cached_content
+        if not self.project:
+            msg = "Provide a project or a fully qualified cached_content resource name."
+            raise ValueError(msg)
         return (
             f"projects/{self.project}/locations/{self.location}/"
             f"cachedContents/{cached_content}"
@@ -2426,7 +2455,7 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             run_manager=run_manager,
             wait_exponential_kwargs=self.wait_exponential_kwargs,
             request=request,
-            metadata=self.default_metadata,
+            metadata=self._request_metadata,
             timeout=timeout,
             **kwargs,
         )
@@ -2439,6 +2468,16 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> ChatResult:
+        if self._via_langsmith_gateway:
+            # The async REST transport needs aiohttp, so reuse the sync client.
+            return await run_in_executor(
+                None,
+                self._generate_gemini,
+                messages,
+                stop,
+                run_manager.get_sync() if run_manager else None,
+                **kwargs,
+            )
         timeout = kwargs.pop("timeout", self.timeout)
         response = await _acompletion_with_retry(
             self.async_prediction_client.generate_content,
@@ -2469,7 +2508,8 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
                 "endpoint": self.full_model_name,
                 "model": self.full_model_name,
                 "contents": contents,
-            }
+            },
+            metadata=self._request_metadata,
         )
         return response.total_tokens
 
@@ -2532,7 +2572,8 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
                 "endpoint": self.full_model_name,
                 "model": self.full_model_name,
                 "contents": contents,
-            }
+            },
+            metadata=self._request_metadata,
         )
         return response.total_tokens
 
@@ -2623,7 +2664,7 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
             run_manager=run_manager,
             wait_exponential_kwargs=self.wait_exponential_kwargs,
             request=request,
-            metadata=self.default_metadata,
+            metadata=self._request_metadata,
             timeout=timeout,
             **kwargs,
         )
@@ -2645,6 +2686,12 @@ class ChatVertexAI(_VertexAICommon, BaseChatModel):
         run_manager: AsyncCallbackManagerForLLMRun | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatGenerationChunk]:
+        if self._via_langsmith_gateway:
+            async for gateway_chunk in super()._astream(
+                messages, stop=stop, run_manager=run_manager, **kwargs
+            ):
+                yield gateway_chunk
+            return
         # TODO: Update to properly support async streaming from gemini.
         request = self._prepare_request_gemini(messages=messages, stop=stop, **kwargs)
         timeout = kwargs.pop("timeout", self.timeout)

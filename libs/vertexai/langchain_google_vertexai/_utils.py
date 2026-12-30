@@ -120,12 +120,12 @@ def get_client_info(module: str | None = None) -> "ClientInfo":
     )
 
 
-def _format_model_name(model: str, project: str, location: str) -> str:
+def _format_model_name(model: str, project: str | None, location: str) -> str:
     if "/" not in model:
         model = "publishers/google/models/" + model
     if model.startswith("models/"):
         model = "publishers/google/" + model
-    if model.startswith("publishers/"):
+    if model.startswith("publishers/") and project is not None:
         return f"projects/{project}/locations/{location}/{model}"
     return model
 
