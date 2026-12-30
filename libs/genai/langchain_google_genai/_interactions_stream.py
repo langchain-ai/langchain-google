@@ -901,18 +901,23 @@ class _InteractionsStreamProcessor:
             }
         return None
 
-    def _finalize_slot(self, slot: _StepSlot) -> list[ChatGenerationChunk]:
-        """Flush buffered 0-arg tool calls or pending server/audio blocks."""
+    def _finalize_slot(
+        self, slot: _StepSlot, *, polled_args: dict[str, Any] | None = None
+    ) -> list[ChatGenerationChunk]:
+        """Complete tool arguments or flush pending server/audio blocks."""
         chunks: list[ChatGenerationChunk] = []
         if slot.kind == "function_call":
-            if not slot.saw_args:
+            suffix = "" if slot.saw_args else "{}"
+            if polled_args is not None:
+                suffix = _remaining_tool_arguments(slot.raw_args_buf, polled_args)
+            if suffix:
                 slot.saw_args = True
-                slot.raw_args_buf = "{}"
+                slot.raw_args_buf += suffix
                 chunks.append(
                     self._make_chunk(
                         tool_call_chunks=[
                             tool_call_chunk(
-                                name=None, args="{}", id=None, index=slot.tc_index
+                                name=None, args=suffix, id=None, index=slot.tc_index
                             )
                         ]
                     )
@@ -1153,7 +1158,9 @@ class _InteractionsStreamProcessor:
                     init_args = raw_a
                     saw_a = True
                 elif isinstance(raw_a, Mapping) and len(raw_a) > 0:
-                    clean_a = _convert_integer_like_floats(_dump_plain(dict(raw_a)))
+                    clean_a = _convert_integer_like_floats(
+                        _dump_plain(dict(raw_a), exclude_none=False)
+                    )
                     init_args = json.dumps(clean_a, ensure_ascii=False)
                     saw_a = True
 
@@ -1701,9 +1708,16 @@ class _InteractionsStreamProcessor:
         if status in ("failed", "cancelled"):
             _raise_for_interaction_status(interaction, self._model_name)
 
+        # A step.start announces the call ID before its arguments arrive. Defer
+        # the zero-argument fallback until we have checked the polled result.
+        streamed_calls: list[_StepSlot] = []
         flushed: list[ChatGenerationChunk] = []
         for s_idx in sorted(self._slots):
-            flushed.extend(self._finalize_slot(self._slots[s_idx]))
+            slot = self._slots[s_idx]
+            if slot.kind == "function_call":
+                streamed_calls.append(slot)
+            else:
+                flushed.extend(self._finalize_slot(slot))
         self._slots.clear()
 
         had_streamed_payload = bool(
@@ -1738,6 +1752,18 @@ class _InteractionsStreamProcessor:
             previous_interaction_id=self._previous_interaction_id,
         )
         polled_msg = cast("AIMessage", polled_v0.generations[0].message)
+        calls_by_id = {call["id"]: call for call in polled_msg.tool_calls}
+        for slot in streamed_calls:
+            polled_call = calls_by_id.get(slot.call_id)
+            if polled_call is not None and polled_call["name"] != slot.name:
+                msg = "Polled function name does not match the streamed call."
+                raise _polled_tool_error(msg)
+            flushed.extend(
+                self._finalize_slot(
+                    slot, polled_args=polled_call["args"] if polled_call else None
+                )
+            )
+
         full_txt = polled_msg.text
         rem_txt = (
             full_txt[len(already_txt) :]
@@ -1829,6 +1855,39 @@ class _InteractionsStreamProcessor:
             self._complete_from_interaction(interaction, force_terminal=True)
         )
         return flushed
+
+
+def _remaining_tool_arguments(prefix: str, args: dict[str, Any]) -> str:
+    """Return only the JSON suffix that can be appended to an emitted tool call."""
+    if prefix:
+        try:
+            # Compare as JSON so True and 1 stay distinct, even inside a list.
+            streamed = _convert_integer_like_floats(json.loads(prefix))
+            if json.dumps(streamed, sort_keys=True) == json.dumps(args, sort_keys=True):
+                return ""
+        except json.JSONDecodeError:
+            pass
+
+    # The SDK returns a parsed object, losing whitespace and Unicode escapes.
+    for ensure_ascii in (False, True):
+        for separators in (None, (",", ":")):
+            encoded = json.dumps(args, ensure_ascii=ensure_ascii, separators=separators)
+            if encoded.startswith(prefix):
+                return encoded[len(prefix) :]
+
+    # Chunks already yielded cannot be replaced. Do not let a partial JSON
+    # parser turn a conflicting prefix into an executable call.
+    msg = "Polled function arguments do not match the streamed prefix."
+    raise _polled_tool_error(msg)
+
+
+def _polled_tool_error(msg: str) -> GoogleInteractionsAPIError:
+    """Report a conflict between emitted chunks and the stored tool call."""
+    return GoogleInteractionsAPIError(
+        code=500,
+        response_json={"error": {"code": 500, "message": msg, "status": "INTERNAL"}},
+        response=None,
+    )
 
 
 def _result_to_stream_chunk(result: ChatResult) -> ChatGenerationChunk:
