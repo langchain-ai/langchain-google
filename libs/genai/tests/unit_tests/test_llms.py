@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from typing import Any
 from unittest.mock import ANY, Mock, patch
 
 import pytest
@@ -7,10 +9,11 @@ from google.genai.types import (
     GenerateContentResponse,
     Part,
 )
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.outputs import ChatGenerationChunk
 from pydantic import SecretStr
 
-from langchain_google_genai import __version__
+from langchain_google_genai import ChatGoogleGenerativeAI, __version__
 from langchain_google_genai.llms import GoogleGenerativeAI
 
 MODEL_NAME = "gemini-3.5-flash"
@@ -146,3 +149,43 @@ def test_base_url_support() -> None:
     )
     call_http_options = mock_client_class.call_args_list[0].kwargs["http_options"]
     assert call_http_options.base_url == base_url
+
+
+def _fake_chat_stream(*_args: Any, **_kwargs: Any) -> Iterator[ChatGenerationChunk]:
+    yield ChatGenerationChunk(
+        message=AIMessageChunk(content="hello"), generation_info={}
+    )
+    # Usage-only chunk (no candidates)
+    yield ChatGenerationChunk(
+        message=AIMessageChunk(
+            content="",
+            usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        ),
+        generation_info={"finish_reason": "STOP"},
+    )
+
+
+def test_stream_preserves_usage_only_chunk() -> None:
+    llm = GoogleGenerativeAI(model=MODEL_NAME, google_api_key="foo")
+    with patch.object(ChatGoogleGenerativeAI, "_stream", _fake_chat_stream):
+        chunks = list(llm._stream("hi"))
+
+    assert [c.text for c in chunks] == ["hello", ""]
+    assert chunks[1].generation_info == {
+        "finish_reason": "STOP",
+        "usage_metadata": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+    }
+
+
+async def test_astream_preserves_usage_only_chunk() -> None:
+    llm = GoogleGenerativeAI(model=MODEL_NAME, google_api_key="foo")
+    with patch.object(ChatGoogleGenerativeAI, "_stream", _fake_chat_stream):
+        chunks = [c async for c in llm._astream("hi")]
+
+    assert [c.text for c in chunks] == ["hello", ""]
+    assert chunks[1].generation_info is not None
+    assert chunks[1].generation_info["usage_metadata"] == {
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "total_tokens": 15,
+    }

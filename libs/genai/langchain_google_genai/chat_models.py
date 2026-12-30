@@ -3621,7 +3621,9 @@ def _response_to_result(
         else:
             generations = [
                 ChatGeneration(
-                    message=AIMessage("", response_metadata=response_metadata),
+                    message=AIMessage(
+                        "", response_metadata=response_metadata, usage_metadata=lc_usage
+                    ),
                     generation_info={},
                 )
             ]
