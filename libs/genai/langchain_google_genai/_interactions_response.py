@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import io
 import json
 import logging
@@ -106,16 +107,33 @@ def _utf8_byte_offsets_to_char_offsets(
     text: str, start_byte: int | None, end_byte: int | None
 ) -> tuple[int, int, str]:
     """Convert UTF-8 byte offsets `[start_byte, end_byte)` into Python `str` offsets."""
-    encoded = text.encode("utf-8")
-    total_bytes = len(encoded)
-    sb = max(0, min(int(start_byte) if start_byte is not None else 0, total_bytes))
-    eb = max(
-        sb,
-        min(int(end_byte) if end_byte is not None else total_bytes, total_bytes),
-    )
-    char_start = len(encoded[:sb].decode("utf-8", errors="ignore"))
-    char_end = len(encoded[:eb].decode("utf-8", errors="ignore"))
-    return char_start, char_end, text[char_start:char_end]
+    return _utf8_citation_spans(text, [(start_byte, end_byte)])[0]
+
+
+def _utf8_citation_spans(
+    text: str, offsets: Sequence[tuple[int | None, int | None]]
+) -> list[tuple[int, int, str]]:
+    """Map all citation boundaries in one pass, keeping the original span order."""
+    encoded = None if text.isascii() else text.encode("utf-8")
+    size = len(text) if encoded is None else len(encoded)
+    spans = []
+    for start, end in offsets:
+        left = max(0, min(int(start) if start is not None else 0, size))
+        right = max(left, min(int(end) if end is not None else size, size))
+        spans.append((left, right))
+
+    if encoded is not None:
+        # A boundary inside a multibyte character counts only complete characters.
+        # The decoder retains the partial bytes for the next interval.
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        positions: dict[int, int] = {}
+        previous = chars = 0
+        for boundary in sorted({pos for span in spans for pos in span}):
+            chars += len(decoder.decode(encoded[previous:boundary]))
+            positions[boundary] = chars
+            previous = boundary
+        spans = [(positions[left], positions[right]) for left, right in spans]
+    return [(left, right, text[left:right]) for left, right in spans]
 
 
 def _format_status_errors(interaction: Any) -> tuple[str, list[str]]:
@@ -492,13 +510,23 @@ def _parse_text_annotations(
                 grounding_chunks.append({"web": {"uri": uri, "title": title}})
         return chunk_index_map[key]
 
-    for ann in annotations:
+    supported = [
+        ann
+        for ann in annotations
+        if _get_field(ann, "type")
+        in ("url_citation", "place_citation", "file_citation")
+    ]
+    if not supported:
+        return []
+    spans = _utf8_citation_spans(
+        text,
+        [
+            (_get_field(ann, "start_index"), _get_field(ann, "end_index"))
+            for ann in supported
+        ],
+    )
+    for ann, (c_start, c_end, cited) in zip(supported, spans, strict=True):
         atype = _get_field(ann, "type")
-        if atype not in ("url_citation", "place_citation", "file_citation"):
-            continue
-        c_start, c_end, cited = _utf8_byte_offsets_to_char_offsets(
-            text, _get_field(ann, "start_index"), _get_field(ann, "end_index")
-        )
         if atype == "url_citation":
             url = str(_get_field(ann, "url") or "")
             title = str(_get_field(ann, "title") or "")
