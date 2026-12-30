@@ -16,7 +16,11 @@ def _extract_email_content(msg: Any) -> HumanMessage:
             from_email = values["value"]
     if from_email is None:
         raise ValueError
-    for part in msg["payload"]["parts"]:
+    payload = msg["payload"]
+    parts = payload.get("parts") or []
+    if payload.get("mimeType") == "text/plain":
+        parts = [payload, *parts]
+    for part in parts:
         if part["mimeType"] == "text/plain":
             data = part["body"]["data"]
             data = base64.urlsafe_b64decode(data).decode("utf-8")
