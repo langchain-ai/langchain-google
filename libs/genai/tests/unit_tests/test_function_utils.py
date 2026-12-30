@@ -1788,3 +1788,95 @@ def test_tool_with_union_int_float() -> None:
         assert b_property.get("type") is None, (
             "When 'any_of' is present, 'type' field must NOT be set."
         )
+
+
+class _ConstrainedInner(BaseModel):
+    """Nested object with a constrained property."""
+
+    level: int = Field(ge=1, le=9)
+
+
+class _ConstrainedArgs(BaseModel):
+    """Arguments with JSON Schema validation constraints."""
+
+    count: int = Field(ge=1, le=10)
+    ratio: float = Field(ge=0.0, le=1.0)
+    name: str = Field(min_length=2, max_length=8, pattern="^[a-z]+$")
+    tags: list[str] = Field(min_length=1, max_length=4)
+    limit: int | None = Field(default=None, ge=0, le=100)
+    scores: list[Annotated[int, Field(ge=1, le=5)]]
+    inner: _ConstrainedInner
+
+
+def _constrained_parameters() -> Schema:
+    declarations = convert_to_genai_function_declarations([_ConstrainedArgs])
+    parameters = declarations[0].function_declarations[0].parameters  # type: ignore[index]
+    assert parameters is not None
+    assert parameters.properties is not None
+    return parameters
+
+
+def test_tool_schema_preserves_numeric_bounds() -> None:
+    """`minimum`/`maximum` must reach Gemini instead of being silently dropped."""
+    properties = _constrained_parameters().properties
+    assert properties is not None
+
+    assert properties["count"].minimum == 1
+    assert properties["count"].maximum == 10
+    assert properties["ratio"].minimum == 0.0
+    assert properties["ratio"].maximum == 1.0
+    # Optional fields are converted through the `anyOf` branch.
+    assert properties["limit"].minimum == 0
+    assert properties["limit"].maximum == 100
+
+
+def test_tool_schema_preserves_string_and_array_constraints() -> None:
+    """Length, pattern and item-count constraints must reach Gemini."""
+    properties = _constrained_parameters().properties
+    assert properties is not None
+
+    assert properties["name"].min_length == 2
+    assert properties["name"].max_length == 8
+    assert properties["name"].pattern == "^[a-z]+$"
+    assert properties["tags"].min_items == 1
+    assert properties["tags"].max_items == 4
+
+
+def test_tool_schema_preserves_constraints_on_nested_schemas() -> None:
+    """Constraints on array items and nested object properties are kept."""
+    properties = _constrained_parameters().properties
+    assert properties is not None
+
+    scores_items = properties["scores"].items
+    assert scores_items is not None
+    assert scores_items.minimum == 1
+    assert scores_items.maximum == 5
+
+    inner_properties = properties["inner"].properties
+    assert inner_properties is not None
+    assert inner_properties["level"].minimum == 1
+    assert inner_properties["level"].maximum == 9
+
+
+def test_tool_schema_without_constraints_is_unchanged() -> None:
+    """Unconstrained fields must not gain any constraint attributes."""
+
+    class Plain(BaseModel):
+        """Plain args."""
+
+        count: int
+        name: str
+        tags: list[str]
+
+    declarations = convert_to_genai_function_declarations([Plain])
+    parameters = declarations[0].function_declarations[0].parameters  # type: ignore[index]
+    assert parameters is not None
+    assert parameters.properties is not None
+    for prop in parameters.properties.values():
+        assert prop.minimum is None
+        assert prop.maximum is None
+        assert prop.min_length is None
+        assert prop.max_length is None
+        assert prop.pattern is None
+        assert prop.min_items is None
+        assert prop.max_items is None
