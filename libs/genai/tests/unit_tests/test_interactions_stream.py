@@ -4019,3 +4019,145 @@ async def test_stream_normalized_finish_reason_and_cache_read_guard() -> None:
         full_len = full_len + ch
     assert full_len.response_metadata["finish_reason"] == "MAX_TOKENS"
     assert full_len.response_metadata["normalized_finish_reason"] == "length"
+
+
+# ---------------------------------------------------------------------------
+# Dropped connections on stored interactions
+# ---------------------------------------------------------------------------
+
+
+def _created(interaction_id: str) -> dict[str, Any]:
+    return {
+        "event_type": "interaction.created",
+        "interaction": {
+            "id": interaction_id,
+            "model": MODEL_NAME,
+            "status": "in_progress",
+        },
+    }
+
+
+_PARTIAL_EVENTS: list[dict[str, Any]] = [
+    _created("int_1"),
+    {"event_type": "step.start", "index": 0, "step": {"type": "model_output"}},
+    {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {"type": "text", "text": "Red, bec"},
+    },
+]
+
+
+def _stored(status: str, text: str = "Red, because of the light.") -> Interaction:
+    return Interaction.model_validate(
+        {
+            "id": "int_1",
+            "model": MODEL_NAME,
+            "status": status,
+            "steps": [
+                {"type": "model_output", "content": [{"type": "text", "text": text}]}
+            ],
+            "usage": {
+                "total_input_tokens": 5,
+                "total_output_tokens": 7,
+                "total_tokens": 12,
+            },
+        }
+    )
+
+
+async def _read_dropped(
+    is_async: bool,
+    error: BaseException,
+    *,
+    events: Sequence[dict[str, Any]] = tuple(_PARTIAL_EVENTS),
+    get_items: Sequence[Any] = (),
+    **model_kwargs: Any,
+) -> tuple[AIMessageChunk, _FakeInteractionsClient]:
+    """Stream `events`, then `error`, and return what the caller ends up with."""
+    llm, fake_ia, _, _ = _wired_llm(
+        sync_stream=_FakeSyncStream(events, error_after=error),
+        async_stream=_FakeAsyncStream(events, error_after=error),
+        get_items=get_items,
+        polling_interval=0.01,
+        **model_kwargs,
+    )
+    if is_async:
+        chunks = [c async for c in llm.astream("hi")]
+    else:
+        chunks = list(llm.stream("hi"))
+    full = chunks[0]
+    for chunk in chunks[1:]:
+        full = full + chunk
+    return full, fake_ia
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.ReadError("connection lost"),
+        httpx2.ReadTimeout("silent"),
+        TimeoutError("silent"),
+    ],
+)
+async def test_dropped_stored_stream_is_completed_from_the_stored_interaction(
+    is_async: bool, error: BaseException
+) -> None:
+    """A lost connection doesn't lose a response the server goes on to finish."""
+    full, fake_ia = await _read_dropped(
+        is_async,
+        error,
+        get_items=[_stored("in_progress", "Red, bec"), _stored("completed")],
+        store=True,
+    )
+    assert full.text == "Red, because of the light."
+    assert full.response_metadata["finish_reason"] == "STOP"
+    assert full.usage_metadata is not None
+    assert full.usage_metadata["total_tokens"] == 12
+    assert [call["id"] for call in fake_ia.get_calls] == ["int_1", "int_1"]
+    assert len(fake_ia.create_calls) == 1
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("status", ["cancelled", "failed"])
+async def test_dropped_stream_the_server_gave_up_on_raises_the_connection_error(
+    is_async: bool, status: str
+) -> None:
+    """A server that notices the disconnect cancels; that isn't the caller's cause."""
+    with pytest.raises(GoogleConnectionError, match="connection lost"):
+        await _read_dropped(
+            is_async,
+            httpx.ReadError("connection lost"),
+            get_items=[_stored(status, "Red, bec")],
+            store=True,
+        )
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_dropped_stream_is_not_polled_when_it_cannot_be_completed(
+    is_async: bool,
+) -> None:
+    """Stateless streams, later hops and refused requests raise as before."""
+    lost = httpx.ReadError("connection lost")
+    with pytest.raises(GoogleConnectionError):
+        await _read_dropped(is_async, lost, store=False)
+
+    second_hop = [
+        *_PARTIAL_EVENTS,
+        {
+            "event_type": "interaction.completed",
+            "interaction": {
+                "id": "int_1",
+                "model": MODEL_NAME,
+                "status": "requires_continuation",
+                "continuation_token": "tok_1",
+            },
+        },
+        _created("int_2"),
+    ]
+    with pytest.raises(GoogleConnectionError):
+        await _read_dropped(is_async, lost, events=second_hop, store=True)
+
+    with pytest.raises(ValueError, match="not a transport error"):
+        await _read_dropped(is_async, ValueError("not a transport error"), store=True)
