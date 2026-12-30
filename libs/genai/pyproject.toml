@@ -164,3 +164,8 @@ markers = [
     "compile: mark placeholder test used to compile integration tests without running them",
 ]
 asyncio_mode = "auto"
+# Fail a test whose live API request hangs instead of stalling the whole run.
+# `timeout_func_only` applies the limit to each attempt; without it, attempts
+# retried by `pytest-retry` have no limit.
+timeout = 300
+timeout_func_only = true
