@@ -432,6 +432,40 @@ def test_code_execution_unsupported_models(model_name: str) -> None:
         llm.invoke("Calculate 1 + 1", code_execution=True)
 
 
+@pytest.mark.parametrize(("first", "second"), [(2, 7), (None, 7), (2, None)])
+def test_parse_history_reused_tool_call_id(
+    first: int | None, second: int | None
+) -> None:
+    """A result belongs to its own turn even when the call ID repeats."""
+    messages: list[BaseMessage] = []
+    for item, count in (("apples", first), ("pears", second)):
+        messages.append(HumanMessage(content=item))
+        messages.append(
+            AIMessage(
+                content="",
+                tool_calls=[
+                    create_tool_call(name="lookup", args={"item": item}, id="call_0")
+                ],
+            )
+        )
+        if count is not None:
+            messages.append(
+                ToolMessage(content=json.dumps({"count": count}), tool_call_id="call_0")
+            )
+
+    _, history = _parse_chat_history(messages)
+
+    # Keep the user prompts in the comparison to check which turn got each result.
+    assert [
+        part.function_response.response["count"]
+        if part.function_response and part.function_response.response
+        else part.text
+        for message in history
+        for part in message.parts or []
+        if part.text or part.function_response
+    ] == [value for value in ("apples", first, "pears", second) if value is not None]
+
+
 def test_parse_history() -> None:
     convert_system_message_to_human = False
     system_input = "You're supposed to answer math questions."
