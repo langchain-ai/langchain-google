@@ -27,11 +27,16 @@ from google.genai.types import (
     HttpRetryOptions,
     Language,
     MediaProcessing,
+    MultiSpeakerVoiceConfig,
     Part,
+    PrebuiltVoiceConfig,
+    SpeakerVoiceConfig,
+    SpeechConfig,
     ThinkingConfig,
     ThinkingLevel,
     ToolCall,
     ToolResponse,
+    VoiceConfig,
 )
 from google.genai.types import (
     Outcome as CodeExecutionResultOutcome,
@@ -2975,6 +2980,178 @@ def test_explicit_modality_overrides_tts_default() -> None:
         config = call_kwargs.get("config")
         assert config is not None
         assert config.response_modalities == ["TEXT"]
+
+
+def test_tts_default_speech_config() -> None:
+    """Test that TTS models default `speech_config` to prebuilt voice `Kore`."""
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-preview-tts",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+
+    request = llm._prepare_request([HumanMessage(content="Hello")])
+    config = request["config"]
+    assert config.response_modalities == ["AUDIO"]
+    assert config.speech_config == SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Kore")
+        )
+    )
+
+    request_none = llm._prepare_request(
+        [HumanMessage(content="Hello")], speech_config=None, voice_name=None
+    )
+    assert request_none["config"].speech_config == SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Kore")
+        )
+    )
+
+
+def test_tts_speech_config_kwarg_preserved() -> None:
+    """Test that per-call `speech_config` is not overwritten by TTS defaults."""
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-preview-tts",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    custom_sc = SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Zephyr")
+        ),
+        language_code="en-US",
+    )
+
+    request = llm._prepare_request(
+        [HumanMessage(content="Hello")], speech_config=custom_sc
+    )
+    assert request["config"].response_modalities == ["AUDIO"]
+    assert request["config"].speech_config == custom_sc
+
+    # Dict form is validated and preserved as well
+    dict_sc = {"voice_config": {"prebuilt_voice_config": {"voice_name": "Fenrir"}}}
+    request_dict = llm._prepare_request(
+        [HumanMessage(content="Hello")], speech_config=dict_sc
+    )
+    assert request_dict["config"].speech_config == SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Fenrir")
+        )
+    )
+
+    # Multi-speaker speech_config on a -tts- preview model is preserved
+    llm_preview = ChatGoogleGenerativeAI(
+        model="gemini-3.1-flash-tts-preview",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    multi_sc = SpeechConfig(
+        multi_speaker_voice_config=MultiSpeakerVoiceConfig(
+            speaker_voice_configs=[
+                SpeakerVoiceConfig(
+                    speaker="Alice",
+                    voice_config=VoiceConfig(
+                        prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Kore")
+                    ),
+                ),
+                SpeakerVoiceConfig(
+                    speaker="Bob",
+                    voice_config=VoiceConfig(
+                        prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Puck")
+                    ),
+                ),
+            ]
+        )
+    )
+    request_multi = llm_preview._prepare_request(
+        [HumanMessage(content="Hello")], speech_config=multi_sc
+    )
+    assert request_multi["config"].speech_config == multi_sc
+
+
+def test_tts_voice_name_kwarg() -> None:
+    """Test that `voice_name` configures `speech_config` without leaking."""
+    llm_tts = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-preview-tts",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+
+    request = llm_tts._prepare_request(
+        [HumanMessage(content="Hello")], voice_name="Puck"
+    )
+    assert request["config"].response_modalities == ["AUDIO"]
+    assert request["config"].speech_config == SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Puck")
+        )
+    )
+
+    # Explicit speech_config takes precedence over voice_name
+    custom_sc = SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Zephyr")
+        )
+    )
+    request_both = llm_tts._prepare_request(
+        [HumanMessage(content="Hello")],
+        speech_config=custom_sc,
+        voice_name="Puck",
+    )
+    assert request_both["config"].speech_config == custom_sc
+
+    # Non-TTS models also accept voice_name without leaking extra kwargs
+    llm_standard = ChatGoogleGenerativeAI(
+        model=MODEL_NAME,
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+    request_std = llm_standard._prepare_request(
+        [HumanMessage(content="Hello")], voice_name="Puck"
+    )
+    assert request_std["config"].speech_config == SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Puck")
+        )
+    )
+    request_std_none = llm_standard._prepare_request(
+        [HumanMessage(content="Hello")], voice_name=None
+    )
+    assert request_std_none["config"].speech_config is None
+
+
+def test_tts_generation_config_voice_name_and_speech_config() -> None:
+    """Test `voice_name` and `speech_config` inside `generation_config`."""
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash-preview-tts",
+        google_api_key=SecretStr(FAKE_API_KEY),
+    )
+
+    request = llm._prepare_request(
+        [HumanMessage(content="Hello")],
+        generation_config={"voice_name": "Puck"},
+    )
+    assert request["config"].speech_config == SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Puck")
+        )
+    )
+
+    custom_sc = SpeechConfig(
+        voice_config=VoiceConfig(
+            prebuilt_voice_config=PrebuiltVoiceConfig(voice_name="Zephyr")
+        )
+    )
+    request_both = llm._prepare_request(
+        [HumanMessage(content="Hello")],
+        generation_config={"speech_config": custom_sc, "voice_name": "Puck"},
+    )
+    assert request_both["config"].speech_config == custom_sc
+
+    # Unrelated generation_config fields keep kwarg speech_config intact
+    request_merge = llm._prepare_request(
+        [HumanMessage(content="Hello")],
+        speech_config=custom_sc,
+        generation_config={"temperature": 0.5},
+    )
+    assert request_merge["config"].speech_config == custom_sc
+    assert request_merge["config"].temperature == 0.5
 
 
 def test_compat() -> None:

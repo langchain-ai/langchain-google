@@ -5458,6 +5458,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                 "response_modalities", self.response_modalities
             ),
             "seed": kwargs.get("seed", self.seed),
+            "speech_config": kwargs.get("speech_config"),
         }
 
         # Convert response modalities
@@ -5469,14 +5470,17 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
 
         # Auto-set audio output and speech_config for TTS models
         # if not explicitly configured
-        if self.model.endswith("-tts") or "-tts-" in self.model:
-            if config["response_modalities"] is None:
-                config["response_modalities"] = ["AUDIO"]
-            if config.get("speech_config") is None:
-                voice_name = config.pop("voice_name", "Kore")
+        is_tts = self.model.endswith("-tts") or "-tts-" in self.model
+        if is_tts and config["response_modalities"] is None:
+            config["response_modalities"] = ["AUDIO"]
+        if config.get("speech_config") is None:
+            voice_name = kwargs.get("voice_name")
+            if voice_name or is_tts:
                 config["speech_config"] = SpeechConfig(
                     voice_config=VoiceConfig(
-                        prebuilt_voice_config=PrebuiltVoiceConfig(voice_name=voice_name)
+                        prebuilt_voice_config=PrebuiltVoiceConfig(
+                            voice_name=voice_name or "Kore"
+                        )
                     )
                 )
 
@@ -5593,6 +5597,13 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
                 except AttributeError as e:
                     msg = f"Invalid response modality: {e}"
                     raise ValueError(msg) from e
+        voice_name = processed_config.pop("voice_name", None)
+        if voice_name and processed_config.get("speech_config") is None:
+            processed_config["speech_config"] = SpeechConfig(
+                voice_config=VoiceConfig(
+                    prebuilt_voice_config=PrebuiltVoiceConfig(voice_name=voice_name)
+                )
+            )
         return {**base_config, **processed_config}
 
     def _add_response_parameters(
@@ -5782,6 +5793,7 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             "response_schema",
             "response_json_schema",
             "response_mime_type",
+            "voice_name",
             "_structured_output_schema",
         }
         _consumed_kwargs.update(params.model_fields_set)
