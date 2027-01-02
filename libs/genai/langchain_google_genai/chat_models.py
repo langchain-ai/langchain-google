@@ -5497,20 +5497,6 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
         thinking_level = kwargs.get(
             "thinking_level", kwargs.get("reasoning_effort", self.reasoning_effort)
         )
-        if (
-            isinstance(thinking_level, str)
-            and thinking_level.lower() == "xhigh"
-            and not self._supports_xhigh_thinking_level
-        ):
-            # Models without `xhigh` reject it, so fall back to the closest level.
-            warnings.warn(
-                f"Model '{self.model}' does not list 'xhigh' in its profile's "
-                "reasoning_effort_levels; using 'high' instead. Set a profile with "
-                "'xhigh' in reasoning_effort_levels to send it as-is.",
-                UserWarning,
-                stacklevel=2,
-            )
-            thinking_level = "high"
         thinking_budget = kwargs.get("thinking_budget", self.thinking_budget)
         include_thoughts = kwargs.get("include_thoughts", self.include_thoughts)
 
@@ -5537,6 +5523,22 @@ class ChatGoogleGenerativeAI(_BaseGoogleGenerativeAI, BaseChatModel):
             config["thinking_budget"] = thinking_budget
         if include_thoughts is not None:
             config["include_thoughts"] = include_thoughts
+
+        resolved_thinking_level = config.get("thinking_level")
+        if (
+            isinstance(resolved_thinking_level, str)
+            and resolved_thinking_level.lower() == "xhigh"
+            and not self._supports_xhigh_thinking_level
+        ):
+            # Models without `xhigh` reject it, so fall back to the closest level.
+            warnings.warn(
+                f"Model '{self.model}' does not list 'xhigh' in its profile's "
+                "reasoning_effort_levels; using 'high' instead. Set a profile with "
+                "'xhigh' in reasoning_effort_levels to send it as-is.",
+                UserWarning,
+                stacklevel=2,
+            )
+            config["thinking_level"] = "high"
 
         # On the Gemini API, gemini-2.5-flash is served by gemini-3.5-flash-lite,
         # which rejects thinking_budget=0 but already defaults to minimal thinking.

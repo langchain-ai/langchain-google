@@ -7124,6 +7124,100 @@ def test_xhigh_thinking_level_uses_profile_override() -> None:
 
 
 @pytest.mark.parametrize(
+    ("init_kwargs", "call_kwargs", "expected_include_thoughts"),
+    [
+        ({"thinking_config": {"thinking_level": "xhigh"}}, {}, None),
+        (
+            {"thinking_config": ThinkingConfig(thinking_level=ThinkingLevel.XHIGH)},
+            {},
+            None,
+        ),
+        (
+            {
+                "thinking_config": {
+                    "thinking_level": "xhigh",
+                    "include_thoughts": True,
+                }
+            },
+            {},
+            True,
+        ),
+        ({}, {"thinking_config": {"thinking_level": "xhigh"}}, None),
+        ({}, {"thinking_config": {"thinkingLevel": "XHIGH"}}, None),
+        (
+            {},
+            {
+                "thinking_config": ThinkingConfig(
+                    thinking_level=ThinkingLevel.XHIGH,
+                    include_thoughts=True,
+                )
+            },
+            True,
+        ),
+    ],
+)
+def test_xhigh_thinking_config_falls_back_to_high(
+    init_kwargs: dict[str, Any],
+    call_kwargs: dict[str, Any],
+    expected_include_thoughts: bool | None,
+) -> None:
+    """Test that `xhigh` inside `thinking_config` falls back to `high`."""
+    llm = ChatGoogleGenerativeAI(
+        model="gemini-4-carbon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        **init_kwargs,
+    )
+    with pytest.warns(UserWarning, match="using 'high' instead"):
+        request = llm._prepare_request([HumanMessage(content="test")], **call_kwargs)
+    thinking_cfg = request["config"].thinking_config
+    assert thinking_cfg is not None
+    assert thinking_cfg.thinking_level == ThinkingLevel.HIGH
+    assert thinking_cfg.include_thoughts is expected_include_thoughts
+
+
+def test_xhigh_thinking_config_supported_and_overridden() -> None:
+    """Test `thinking_config` `xhigh` on supported models and when overridden."""
+    # Supported model keeps xhigh without warning
+    hydrogen = ChatGoogleGenerativeAI(
+        model="gemini-4-hydrogen",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinking_level": "xhigh"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        req_h = hydrogen._prepare_request([HumanMessage(content="test")])
+    assert req_h["config"].thinking_config is not None
+    assert req_h["config"].thinking_config.thinking_level == ThinkingLevel.XHIGH
+
+    # Explicit profile override keeps xhigh without warning
+    custom = ChatGoogleGenerativeAI(
+        model="gemini-x",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinking_level": "xhigh"},
+        profile={"reasoning_effort_levels": ["low", "high", "xhigh"]},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        req_c = custom._prepare_request([HumanMessage(content="test")])
+    assert req_c["config"].thinking_config is not None
+    assert req_c["config"].thinking_config.thinking_level == ThinkingLevel.XHIGH
+
+    # Call-time thinking_level override suppresses fallback warning
+    carbon = ChatGoogleGenerativeAI(
+        model="gemini-4-carbon",
+        google_api_key=SecretStr(FAKE_API_KEY),
+        thinking_config={"thinking_level": "xhigh"},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        req_ovr = carbon._prepare_request(
+            [HumanMessage(content="test")], thinking_level="low"
+        )
+    assert req_ovr["config"].thinking_config is not None
+    assert req_ovr["config"].thinking_config.thinking_level == ThinkingLevel.LOW
+
+
+@pytest.mark.parametrize(
     ("model_name", "expected_levels", "expected_default"),
     [
         ("gemini-3-flash-preview", _ALL_REASONING_EFFORT_LEVELS, "high"),
